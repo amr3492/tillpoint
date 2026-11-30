@@ -12,6 +12,8 @@ const crypto = require('node:crypto');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
+const { soldVsStock } = require('./reports');
+const { registerExcelRoutes } = require('./excel');
 const { PaymentAdapter } = require('./payments');
 const bad = (res, msg, code = 400) => res.status(code).json({
   error: msg
@@ -607,46 +609,14 @@ ${sale.phone ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer
    * Per product and per category: units sold in the range, revenue, stock left, value left,
    * days of cover from the sales velocity in that range, and a low-stock flag.
    */
+  /**
+   * GET /api/reports/sold-vs-stock?from=YYYY-MM-DD&to=YYYY-MM-DD
+   * Per product and per category: units sold in the range, revenue, stock left, value left,
+   * days of cover from the sales velocity in that range, and a low-stock flag.
+   * The same query feeds the Excel export in excel.js, so screen and download always agree.
+   */
   app.get('/api/reports/sold-vs-stock', requireRole('admin'), wrap(async (req, res) => {
-    const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
-    const today = new Date().toISOString().slice(0, 10);
-    const from = day(req.query.from) || new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
-    const to = day(req.query.to) || today;
-    const days = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
-    const rows = await db.prepare(`
-      SELECT p.id, p.sku, p.name, p.name_ar, p.stock, p.low_stock_at, p.price_cents, p.cost_cents,
-             c.name AS category,
-             COALESCE(SUM(CASE WHEN si.id IS NULL THEN 0 ELSE si.qty - si.returned_qty END), 0) AS sold,
-             COALESCE(SUM(CASE WHEN si.id IS NULL THEN 0 ELSE (si.qty - si.returned_qty) * si.unit_price_cents END), 0) AS revenue
-      FROM products p
-      LEFT JOIN categories c ON c.id = p.category_id
-      LEFT JOIN sale_items si ON si.product_id = p.id
-        AND si.sale_id IN (SELECT id FROM sales WHERE status='completed' AND date(created_at) BETWEEN date(?) AND date(?))
-      WHERE p.active = 1
-      GROUP BY p.id
-      ORDER BY sold DESC, p.name`).all(from, to);
-    const products = rows.map(r => {
-      const perDay = r.sold / days;
-      return { ...r, stock_value_cents: r.stock * r.cost_cents, days_of_cover: perDay > 0 ? Math.round((r.stock / perDay) * 10) / 10 : null, low: r.stock <= r.low_stock_at };
-    });
-    const categories = {};
-    for (const r of products) {
-      const key = r.category || 'Uncategorised';
-      const c = categories[key] || (categories[key] = { category: key, sold: 0, revenue: 0, stock: 0, stock_value_cents: 0, products: 0 });
-      c.sold += r.sold; c.revenue += r.revenue; c.stock += r.stock; c.stock_value_cents += r.stock_value_cents; c.products += 1;
-    }
-    res.json({
-      from, to, days,
-      products,
-      categories: Object.values(categories).sort((a, b) => b.revenue - a.revenue),
-      totals: {
-        sold: products.reduce((s, p) => s + p.sold, 0),
-        revenue: products.reduce((s, p) => s + p.revenue, 0),
-        stock: products.reduce((s, p) => s + p.stock, 0),
-        stock_value_cents: products.reduce((s, p) => s + p.stock_value_cents, 0),
-        low: products.filter(p => p.low).length
-      }
-    });
+    res.json(await soldVsStock(db, { from: req.query.from, to: req.query.to }));
   }));
   app.get('/api/users', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare('SELECT id,username,name,role FROM users').all())));
   app.post('/api/users', requireRole('admin'), wrap(async (req, res) => {
@@ -666,6 +636,7 @@ ${sale.phone ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer
       bad(res, 'Username taken', 409);
     }
   }));
+  registerExcelRoutes(app, db, { wrap, bad, requireRole });
   extendApi(app,db,{wrap,bad,requireRole,readProduct});
   app.use('/api', (req, res) => bad(res, 'Not found', 404));
   app.use((err, req, res, next) => {
