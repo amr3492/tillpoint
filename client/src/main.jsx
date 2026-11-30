@@ -2,9 +2,24 @@ import React, { useState, useEffect, createContext, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate, Link } from 'react-router-dom';
 import { LayoutDashboard, ScanLine, Package, Boxes, Users, ReceiptText, PauseCircle, Wallet, BarChart3, Settings, ShieldCheck, Plus, Search, ArrowUpRight, ArrowDownRight, ChevronRight, Check, Trash2, Printer, RefreshCw, LogOut, Globe, Menu, X, Wifi, WifiOff, ShoppingBag, Sparkles, Download, Upload, Tag, Store, ChevronDown, ArrowRight, Minus, CheckCircle2, AlertCircle } from 'lucide-react';
-import { api, currentSession, setSession, cache, cached, queued, enqueue, removeQueued, clearDevice, download } from './api';
+import { api, apiDownload, currentSession, setSession, cache, cached, queued, enqueue, removeQueued, clearDevice, download } from './api';
 import './styles.css';
 import { tr, arabic } from './i18n';
+
+/**
+ * Download a report as a real Excel workbook. Reports are built on the server (see
+ * server/src/excel.js) so the file carries the same numbers the screen shows; the
+ * operator is told when a download fails instead of the button doing nothing.
+ */
+async function saveExcel(path, fallbackName, notify) {
+  try {
+    await apiDownload(path, fallbackName);
+  } catch (error) {
+    if (typeof notify === 'function') notify(error.message, 'error');
+    else console.error(error);
+  }
+}
+
 const Context = createContext();
 const useApp = () => useContext(Context);
 const labels = {
@@ -553,7 +568,7 @@ function ShiftControl() {
   const shiftMinutes = row => row.duration_minutes === null ? '—' : `${Math.floor(row.duration_minutes / 60)}h ${String(row.duration_minutes % 60).padStart(2, '0')}m`;
   return <><Header title="Shift control" description="Who was on the counter, for how long, and how the drawer ended.">
     <Button onClick={() => setDialog({ kind: 'open' })}><Wallet size={16} />Open shift for a team member</Button>
-  </Header><LoadError error={error} />
+  <Button variant="secondary" onClick={() => saveExcel(`/admin/shifts.xlsx?from=${filters.from}&to=${filters.to}&user_id=${filters.user_id}&lang=${document.documentElement.lang}`, 'tillpoint-shifts.xlsx', notify)}><Download size={16} />{tr("Export Excel")}</Button></Header><LoadError error={error} />
     <Card title="Filters" subtitle="Narrow by day or team member"><div className="toolbar">
       <Field label="From"><input type="date" value={filters.from} onChange={e => setFilters({ ...filters, from: e.target.value })} /></Field>
       <Field label="To"><input type="date" value={filters.to} onChange={e => setFilters({ ...filters, to: e.target.value })} /></Field>
@@ -637,7 +652,7 @@ function Shifts() {
  * The same figures are offered per category and as a CSV download.
  */
 function SoldVsStock() {
-  const { money } = useApp();
+  const { money, notify } = useApp();
   const [range, setRange] = useState({ from: '', to: '' });
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -647,13 +662,9 @@ function SoldVsStock() {
     api(`/reports/sold-vs-stock?${query}`).then(result => alive && setData(result)).catch(e => alive && setError(e.message));
     return () => { alive = false; };
   }, [query]);
-  const exportCsv = () => {
-    const safe = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const head = ['sku', 'name', 'category', 'sold_units', 'revenue_cents', 'stock_left', 'stock_value_cents', 'days_of_cover', 'low_stock'];
-    const lines = [head.join(',')].concat((data?.products || []).map(p => [p.sku, p.name, p.category || '', p.sold, p.revenue, p.stock, p.stock_value_cents, p.days_of_cover ?? '', p.low ? 'yes' : 'no'].map(safe).join(',')));
-    download(`tillpoint-sold-vs-stock-${data?.from || 'all'}-to-${data?.to || 'all'}.csv`, lines.join('\n'), 'text/csv');
-  };
-  return <Card title="Sold vs remaining" subtitle={`Units sold ${data ? `${data.from} to ${data.to}` : 'in the selected range'}, stock left, and days of cover`} action={<div className="row-actions"><input type="date" aria-label="From date" value={range.from} onChange={e => setRange({ ...range, from: e.target.value })} /><input type="date" aria-label="To date" value={range.to} onChange={e => setRange({ ...range, to: e.target.value })} /><Button variant="secondary" disabled={!data} onClick={exportCsv}><Download size={16} />Export CSV</Button></div>}>
+  // Excel download: the same figures, with formatted headers, currency columns and totals.
+  const exportExcel = () => saveExcel(`/reports/sold-vs-stock.xlsx?${query}&lang=${document.documentElement.lang}`, 'tillpoint-sold-vs-remaining.xlsx', notify);
+  return <Card title="Sold vs remaining" subtitle={`Units sold ${data ? `${data.from} to ${data.to}` : 'in the selected range'}, stock left, and days of cover`} action={<div className="row-actions"><input type="date" aria-label="From date" value={range.from} onChange={e => setRange({ ...range, from: e.target.value })} /><input type="date" aria-label="To date" value={range.to} onChange={e => setRange({ ...range, to: e.target.value })} /><Button variant="secondary" disabled={!data} onClick={exportExcel}><Download size={16} />Export Excel</Button></div>}>
     <LoadError error={error} />
     {data ? <>
       <div className="catalog-summary"><div><Package /><strong>{data.totals.sold}</strong><span>Units sold</span></div><div><ReceiptText /><strong>{money(data.totals.revenue)}</strong><span>Revenue in range</span></div><div><Boxes /><strong>{data.totals.stock}</strong><span>Units remaining</span></div><div><Tag /><strong>{money(data.totals.stock_value_cents)}</strong><span>Stock value at cost</span></div><div><Badge tone="amber">{data.totals.low}</Badge><span>Low-stock items</span></div></div>
@@ -677,14 +688,15 @@ function SoldVsStock() {
 
 function Reports() {
   const {
-    money
+    money,
+    notify
   } = useApp();
   const [data,, error] = useLoad(async () => ({
     summary: await api('/reports/summary'),
     daily: await api('/reports/daily')
   }));
   const max = Math.max(1, ...(data?.daily.map(d => d.revenue) || []));
-  return <><Header title={tr("Reports")} description={tr("The numbers you need. Without the noise.")}><Button variant="secondary" disabled={!data} onClick={() => download('tillpoint-report.json', data)}><Download size={16} />{tr("Export report")}</Button></Header><LoadError error={error} /><div className="dashboard-grid"><Card title={tr("Daily sales")} subtitle={tr("Last 30 trading days · gross sales before refunds")}>{data?.daily.length ? <div className="bar-chart">{data.daily.slice().reverse().map(d => <div className="bar-column" key={d.day} title={`${d.day}: ${money(d.revenue)}`}><span>{money(d.revenue)}</span><div style={{
+  return <><Header title={tr("Reports")} description={tr("The numbers you need. Without the noise.")}><Button variant="secondary" disabled={!data} onClick={() => saveExcel(`/reports/daily.xlsx?lang=${document.documentElement.lang}`, 'tillpoint-daily-sales.xlsx', notify)}><Download size={16} />{tr("Export report")}</Button></Header><LoadError error={error} /><div className="dashboard-grid"><Card title={tr("Daily sales")} subtitle={tr("Last 30 trading days · gross sales before refunds")}>{data?.daily.length ? <div className="bar-chart">{data.daily.slice().reverse().map(d => <div className="bar-column" key={d.day} title={`${d.day}: ${money(d.revenue)}`}><span>{money(d.revenue)}</span><div style={{
               height: `${Math.max(3, d.revenue / max * 190)}px`
             }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><SoldVsStock /><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
 }
@@ -788,9 +800,9 @@ function NoAccess() {
 
 /** End-of-day admin review. All values come from recorded server transactions, never UI estimates. */
 function Closeout(){
-  const {money}=useApp();const [day,setDay]=useState(new Date().toISOString().slice(0,10));
+  const {money,notify}=useApp();const [day,setDay]=useState(new Date().toISOString().slice(0,10));
   const [data,,error]=useLoad(()=>api(`/reports/closeout?day=${day}`),[day]);
-  return <><Header title="End-of-day review" description="Review cashier totals, physical cash, and every shift before signing off."><input className="date-input" type="date" aria-label="Review date" value={day} onChange={e=>setDay(e.target.value)}/><Button variant="secondary" disabled={!data} onClick={()=>download(`tillpoint-closeout-${day}.json`,data)}><Download size={16}/>Export closeout</Button></Header><LoadError error={error}/><Card title="Cashier totals" subtitle="Selected day, UTC. Sales include tax; refunds shown separately.">{data?.cashiers.length?<div className="table-wrap"><table><thead><tr><th>Cashier</th><th>Sales</th><th>Gross sales</th><th>Refunds</th><th>Net after returns</th></tr></thead><tbody>{data.cashiers.map(c=><tr key={c.id}><td><strong>{c.name}</strong></td><td>{c.sales}</td><td>{money(c.revenue)}</td><td>{money(c.refunds)}</td><td className="strong">{money(c.revenue-c.refunds)}</td></tr>)}</tbody></table></div>:<Empty/>}</Card><Card title="Drawer reconciliation" subtitle="Open shifts must be counted and closed by their cashier.">{data?.shifts.length?<div className="table-wrap"><table><thead><tr><th>Shift / cashier</th><th>Opening</th><th>Cash sales</th><th>Cash returns</th><th>Expected</th><th>Counted</th><th>Variance</th><th>Status</th></tr></thead><tbody>{data.shifts.map(s=>{const expected=s.expected_cash_cents??s.opening_cash_cents+s.cash_sales-s.cash_returns;return <tr key={s.id}><td><strong>#{s.id} · {s.cashier}</strong></td><td>{money(s.opening_cash_cents)}</td><td>{money(s.cash_sales)}</td><td>{money(s.cash_returns)}</td><td>{money(expected)}</td><td>{s.counted_cash_cents===null?'—':money(s.counted_cash_cents)}</td><td>{s.counted_cash_cents===null?'—':<Badge tone={s.counted_cash_cents===expected?'':'amber'}>{money(s.counted_cash_cents-expected)}</Badge>}</td><td><Badge tone={s.closed_at?'neutral':'amber'}>{s.closed_at?'Closed':'Still open'}</Badge></td></tr>})}</tbody></table></div>:<Empty icon={Wallet} title="No shifts on this day" detail="Choose another date or open a new shift at the register."/>}</Card></>;
+  return <><Header title="End-of-day review" description="Review cashier totals, physical cash, and every shift before signing off."><input className="date-input" type="date" aria-label="Review date" value={day} onChange={e=>setDay(e.target.value)}/><Button variant="secondary" disabled={!data} onClick={()=>saveExcel(`/reports/closeout.xlsx?day=${day}&lang=${document.documentElement.lang}`,'tillpoint-closeout.xlsx',notify)}><Download size={16}/>Export closeout</Button></Header><LoadError error={error}/><Card title="Cashier totals" subtitle="Selected day, UTC. Sales include tax; refunds shown separately.">{data?.cashiers.length?<div className="table-wrap"><table><thead><tr><th>Cashier</th><th>Sales</th><th>Gross sales</th><th>Refunds</th><th>Net after returns</th></tr></thead><tbody>{data.cashiers.map(c=><tr key={c.id}><td><strong>{c.name}</strong></td><td>{c.sales}</td><td>{money(c.revenue)}</td><td>{money(c.refunds)}</td><td className="strong">{money(c.revenue-c.refunds)}</td></tr>)}</tbody></table></div>:<Empty/>}</Card><Card title="Drawer reconciliation" subtitle="Open shifts must be counted and closed by their cashier.">{data?.shifts.length?<div className="table-wrap"><table><thead><tr><th>Shift / cashier</th><th>Opening</th><th>Cash sales</th><th>Cash returns</th><th>Expected</th><th>Counted</th><th>Variance</th><th>Status</th></tr></thead><tbody>{data.shifts.map(s=>{const expected=s.expected_cash_cents??s.opening_cash_cents+s.cash_sales-s.cash_returns;return <tr key={s.id}><td><strong>#{s.id} · {s.cashier}</strong></td><td>{money(s.opening_cash_cents)}</td><td>{money(s.cash_sales)}</td><td>{money(s.cash_returns)}</td><td>{money(expected)}</td><td>{s.counted_cash_cents===null?'—':money(s.counted_cash_cents)}</td><td>{s.counted_cash_cents===null?'—':<Badge tone={s.counted_cash_cents===expected?'':'amber'}>{money(s.counted_cash_cents-expected)}</Badge>}</td><td><Badge tone={s.closed_at?'neutral':'amber'}>{s.closed_at?'Closed':'Still open'}</Badge></td></tr>})}</tbody></table></div>:<Empty icon={Wallet} title="No shifts on this day" detail="Choose another date or open a new shift at the register."/>}</Card></>;
 }
 
 function App() {
