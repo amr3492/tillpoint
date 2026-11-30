@@ -51,7 +51,7 @@ Honest limits, stated in the UI and docs: CSV, Google APIs, webhooks and the int
 
 Build order: WhatsApp receipt, stock movement ledger and purchasing, order lifecycle, barcode-first register, live admin pulse, then the CRM module, then the Integrations hub.
 
-This section is a plan. No CRM code exists in this repository.
+The connector contract above remains planned. Internal CRM functionality is now delivered below.
 
 ## Delivered: invoice discounts, receipt sharing and purchasing
 - Fixed EGP or percentage invoice discounts, capped at subtotal before tax, with a saved reason.
@@ -67,3 +67,10 @@ This section is a plan. No CRM code exists in this repository.
 - Immediate collection is the default; later-collection orders start as new. Historical sales remain collected.
 - Fulfilment cancellation does not refund or restock. Staff must record the actual return separately.
 - Barcode/SKU exact-match scanner input supports Enter to add one unit and F2 to focus. Unknown codes do not add a product; stock limits still apply. No global Enter-to-pay shortcut.
+
+
+## Delivered: admin pulse and internal CRM
+- Manual-refresh current snapshot of today, open shifts, active fulfilment, low stock and follow-ups due. No hidden polling and no fabricated streaming claim.
+- Shared customer contacts, pipeline stages, comma-separated tags, private notes, internal follow-up tasks, purchase history and purchase-based segments.
+- Follow-ups are an internal list, not automatic reminders or outbound messages. Customer sales totals are before refunds, not accounting profit.
+- Integrations hub shows manual WhatsApp sharing and disconnected external adapters. Google OAuth imports, external webhooks, Meta messaging and LinkedIn connectors are not implemented or connected.
