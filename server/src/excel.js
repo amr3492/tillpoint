@@ -158,10 +158,11 @@ function registerExcelRoutes(app, db, { wrap, bad, requireRole }) {
       columns: [
         { header: text.day, width: 16 },
         { header: text.orders, width: 12, integer: true },
-        { header: `${text.revenue} (${money(currency)})`, width: 18, money: true }
+        { header: `${text.revenue} (${money(currency)})`, width: 18, money: true },
+        { header: lang === 'ar' ? 'الخصومات' : 'Discounts', width:18,money:true }
       ],
-      rows: ordered.map(row => [row.day, row.orders, units(row.revenue)]),
-      totals: [text.total, ordered.reduce((sum, row) => sum + row.orders, 0), units(ordered.reduce((sum, row) => sum + row.revenue, 0))]
+      rows: ordered.map(row => [row.day, row.orders, units(row.revenue), units(row.discounts)]),
+      totals: [text.total, ordered.reduce((sum, row) => sum + row.orders, 0), units(ordered.reduce((sum, row) => sum + row.revenue, 0)), units(ordered.reduce((sum,row)=>sum+row.discounts,0))]
     }]);
     send(res, buffer, `tillpoint-daily-sales-${dayParam(req.query.to) || today()}.xlsx`);
   }));
