@@ -770,6 +770,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     ORDER BY e.id DESC LIMIT 100`).all())));
 
   app.get('/api/reports/daily-products', requireRole('admin'), wrap(async (req,res) => res.json(await dailyProducts(db,req.query.day))));
+  require('./maintenance').registerMaintenance(app,db,{wrap,requireRole,bad});
   registerExcelRoutes(app, db, { wrap, bad, requireRole });
   extendApi(app,db,{wrap,bad,requireRole,readProduct});
   app.use('/api', (req, res) => bad(res, 'Not found', 404));
