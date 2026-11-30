@@ -1,0 +1,38 @@
+sku,barcode,name,name_ar,price_cents,cost_cents,stock,low_stock_at
+DAI-001,,Juhayna Full Cream Milk 1 L,جهينة حليب كامل الدسم ١ لتر,3250,2800,60,15
+DAI-002,,Juhayna Plain Yoghurt 170 g,جهينة زبادي سادة ١٧٠ جم,950,780,80,20
+DAI-003,,Panda White Cheese 500 g,بنده جبنة بيضاء ٥٠٠ جم,6800,5900,35,10
+DAI-004,,Domty Roumy Cheese 250 g,دمتي جبنة رومي ٢٥٠ جم,7400,6400,25,8
+DAI-005,,Lamar Butter 250 g,لمار زبدة ٢٥٠ جم,9200,8100,18,6
+DAI-006,,Beity Labneh 400 g,بيتي لبنة ٤٠٠ جم,4300,3700,22,8
+BAK-001,,Rich Bake Toast Bread 600 g,ريتش بيك توست ٦٠٠ جم,2200,1850,45,15
+BAK-002,,Sunshine Croissant 6 pcs,صن شاين كرواسون ٦ قطع,3500,3000,30,10
+BAK-003,,Bake Rolls Burger Buns 6 pcs,بيك رولز خبز برجر ٦ قطع,1800,1500,40,12
+BEV-001,,Coca-Cola 1.5 L,كوكاكولا ١.٥ لتر,2500,2100,70,20
+BEV-002,,Pepsi 1 L,بيبسي ١ لتر,2000,1650,60,20
+BEV-003,,Schweppes Lemon 1 L,شويبس ليمون ١ لتر,2600,2200,36,12
+BEV-004,,Juhayna Tropic Mango 1 L,جهينة تروبيك مانجو ١ لتر,2900,2450,40,12
+BEV-005,,Nestle Pure Life Water 1.5 L,نستله مياه معدنية ١.٥ لتر,900,650,90,30
+BEV-006,,Abu Auf Turkish Coffee 200 g,أبو عوف بن تركي ٢٠٠ جم,7500,6500,20,6
+BEV-007,,Lipton Yellow Label Tea 100 bags,ليبتون شاي ١٠٠ فتلة,8900,7700,24,8
+SNK-001,,Chipsy Salt 170 g,شيبسي ملح ١٧٠ جم,1000,800,75,25
+SNK-002,,Doritos Sweet Chilli 180 g,دوريتوس سويت شيلي ١٨٠ جم,1500,1250,50,15
+SNK-003,,Galaxy Chocolate 80 g,جالكسي شوكولاتة ٨٠ جم,3500,3000,45,15
+SNK-004,,Cadbury Dairy Milk 90 g,كادبوري ديري ميلك ٩٠ جم,3800,3250,40,12
+SNK-005,,Edita Molto Croissant 60 g,إيديتا مولتو كرواسون ٦٠ جم,700,550,100,30
+SNK-006,,Bisco Misr Borio 12 pcs,بسكو مصر بوريو ١٢ قطعة,2400,2000,55,18
+SNK-007,,Abu Auf Mixed Nuts 250 g,أبو عوف مكسرات مشكلة ٢٥٠ جم,12500,10800,14,5
+STA-001,,Egyptian Rice 1 kg,أرز مصري ١ كجم,3200,2700,65,20
+STA-002,,El Doha Pasta Penne 400 g,الدوحة مكرونة بيني ٤٠٠ جم,1400,1150,80,25
+STA-003,,Al Doha Sunflower Oil 1 L,الدوحة زيت عباد الشمس ١ لتر,9800,8600,42,12
+STA-004,,Crystal Sunflower Oil 2 L,كريستال زيت عباد الشمس ٢ لتر,18500,16400,26,8
+STA-005,,El Nasr Sugar 1 kg,النصر سكر ١ كجم,3000,2600,70,20
+STA-006,,El Nasr Table Salt 500 g,النصر ملح طعام ٥٠٠ جم,600,450,95,30
+STA-007,,Al Doha Tomato Paste 400 g,الدوحة صلصة طماطم ٤٠٠ جم,1900,1600,58,18
+STA-008,,Vitrac Beans 400 g,فيتراك فاصوليا ٤٠٠ جم,1700,1400,52,16
+STA-009,,Emir Lentils 800 g,أمير عدس ٨٠٠ جم,4200,3600,34,10
+HOM-001,,Pril Dishwashing Liquid 1 L,بريل سائل غسيل أطباق ١ لتر,5600,4800,38,12
+HOM-002,,Persil Powder 2.5 kg,برسيل مسحوق غسيل ٢.٥ كجم,24500,21800,22,8
+HOM-003,,Clorox Bleach 1 L,كلوروكس مبيض ١ لتر,2900,2400,44,14
+HOM-004,,Fine Kitchen Towels 2 rolls,فاين مناديل مطبخ ٢ لفة,4600,3950,30,10
+PER-001,,Dettol Soap 120 g,ديتول صابون ١٢٠ جم,2200,1800,48,15
