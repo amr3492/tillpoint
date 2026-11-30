@@ -353,7 +353,7 @@ function Receipt({
     t,
     lang
   } = useApp();
-  return <Modal title={tr("Sale receipt")} onClose={onClose}><div className="receipt" id="print-receipt" dir={lang === 'ar' ? 'rtl' : 'ltr'}><ScanLine size={32} /><h2>{settings.store_name || 'Tillpoint'}</h2><p>{lang === 'ar' ? 'إيصال بيع' : 'Sales receipt'} #{String(sale.id).padStart(4, '0')}</p><p>{sale.created_at} · {sale.cashier}</p><hr />{sale.items.map(item => <div className="receipt-line" key={item.id}><span>{item.name}<small> {item.qty} × {money(item.unit_price_cents)}</small></span><strong>{money(item.qty * item.unit_price_cents)}</strong></div>)}<hr />{[['Subtotal', sale.subtotal_cents], ['Discount', -sale.discount_cents], ['Tax', sale.tax_cents], ['Total', sale.total_cents]].map(([k, v]) => <div className="receipt-line" key={k}><span>{t(k)}</span><strong>{money(v)}</strong></div>)}<hr />{sale.payments.map((p, i) => <div className="receipt-line" key={i}><span>{p.method === 'cash' ? t('Cash') : `${p.method} (sandbox)`}</span><span>{money(p.amount_cents)}</span></div>)}{sale.returns.length > 0 && <p>{tr("Refunded:")}{money(sale.returns.reduce((s, r) => s + r.refund_cents, 0))}</p>}<p className="receipt-thanks">{lang === 'ar' ? 'شكراً لزيارتكم' : 'Thank you for shopping with us.'}</p><small>{tr("Card & wallet entries are sandbox records, not real charges.")}</small></div><Button className="full" onClick={() => window.print()}><Printer size={17} />{t('Print receipt')}</Button></Modal>;
+  return <Modal title={tr("Sale receipt")} onClose={onClose}><div className="receipt" id="print-receipt" dir={lang === 'ar' ? 'rtl' : 'ltr'}><ScanLine size={32} /><h2>{settings.store_name || 'Tillpoint'}</h2><p>{lang === 'ar' ? 'إيصال بيع' : 'Sales receipt'} #{String(sale.id).padStart(4, '0')}</p><p>{sale.created_at} · {sale.cashier}</p><hr />{sale.items.map(item => <div className="receipt-line" key={item.id}><span>{item.name}<small> {item.qty} × {money(item.unit_price_cents)}</small></span><strong>{money(item.qty * item.unit_price_cents)}</strong></div>)}<hr />{[['Subtotal', sale.subtotal_cents], ['Discount', -sale.discount_cents], ['Tax', sale.tax_cents], ['Total', sale.total_cents]].map(([k, v]) => <div className="receipt-line" key={k}><span>{t(k)}</span><strong>{money(v)}</strong></div>)}{sale.discount_reason && <p>Discount: {sale.discount_type === 'percent' ? `${sale.discount_value}%` : money(sale.discount_cents)} · {sale.discount_reason}{sale.discount_approved_by ? ' · Administrator approved' : ''}</p>}<hr />{sale.payments.map((p, i) => <div className="receipt-line" key={i}><span>{p.method === 'cash' ? t('Cash') : `${p.method} (sandbox)`}</span><span>{money(p.amount_cents)}</span></div>)}{sale.returns.length > 0 && <p>{tr("Refunded:")}{money(sale.returns.reduce((s, r) => s + r.refund_cents, 0))}</p>}<p className="receipt-thanks">{lang === 'ar' ? 'شكراً لزيارتكم' : 'Thank you for shopping with us.'}</p><small>{tr("Card & wallet entries are sandbox records, not real charges.")}</small></div><Button className="full" onClick={() => window.print()}><Printer size={17} />{t('Print receipt')}</Button></Modal>;
 }
 function Register() {
   const {
@@ -371,6 +371,11 @@ function Register() {
     [customer, setCustomer] = useState(''),
     [coupon, setCoupon] = useState(''),
     [couponData, setCouponData] = useState(null),
+    [discountType,setDiscountType] = useState('fixed'),
+    [discountValue,setDiscountValue] = useState(''),
+    [discountReason,setDiscountReason] = useState(''),
+    [approvalUser,setApprovalUser] = useState(''),
+    [approvalPassword,setApprovalPassword] = useState(''),
     [method, setMethod] = useState('cash'),
     [tender, setTender] = useState(''),
     [receipt, setReceipt] = useState(null),
@@ -416,7 +421,7 @@ function Register() {
     }];
   });
   const subtotal = cart.reduce((s, p) => s + p.price_cents * p.qty, 0),
-    discount = Math.round(subtotal * (couponData?.percent || 0) / 100),
+    discount = discountValue ? Math.min(subtotal,Math.round(discountType === 'percent' ? subtotal*Math.min(100,Number(discountValue)||0)/100 : (Number(discountValue)||0)*100)) : Math.round(subtotal * (couponData?.percent || 0) / 100),
     tax = Math.round((subtotal - discount) * Number(settings.tax_percent || 0) / 100),
     total = subtotal - discount + tax;
   const checkout = async () => {
@@ -434,13 +439,15 @@ function Register() {
         })),
         customer_id: customer ? Number(customer) : null,
         coupon: couponData?.code || null,
+        discount: discountValue ? {type:discountType,value:Number(discountValue),reason:discountReason} : null,
+        discount_approval: approvalPassword ? {username:approvalUser,password:approvalPassword} : undefined,
         payments: [{
           method,
           amount_cents: amount
         }]
       };
       if (!navigator.onLine) {
-        if (method !== 'cash' || couponData) throw new Error('Offline drafts support cash without coupons only');
+        if (method !== 'cash' || couponData || discountValue) throw new Error('Offline drafts support cash without coupons only');
         await enqueue(body);
         notify('Saved as an offline draft. Not a final sale until synced.');
       } else {
@@ -452,10 +459,12 @@ function Register() {
       setCoupon('');
       setCouponData(null);
       setTender('');
+      setDiscountValue(''); setDiscountReason(''); setApprovalPassword('');
       refresh();
     } catch (error) {
       notify(error.message, 'error');
     } finally {
+      setApprovalPassword('');
       setBusy(false);
     }
   };
@@ -473,7 +482,7 @@ function Register() {
               } catch (e) {
                 notify(e.message, 'error');
               }
-            }}>{tr("Apply")}</button></div>{[['Subtotal', subtotal], ['Discount', -discount], ['Tax', tax]].map(([n, v]) => <div className="total-row" key={n}><span>{t(n)}{n === 'Tax' ? ` (${settings.tax_percent || 0}%)` : ''}</span><span>{money(v)}</span></div>)}<div className="total-row grand"><span>{t('Total')}</span><strong>{money(total)}</strong></div><div className="payment-choices">{[['cash', 'Cash'], ['card', 'Card'], ['wallet', 'Wallet']].map(([key, label]) => <button className={key === method ? 'active' : ''} key={key} onClick={() => setMethod(key)}>{t(label)}</button>)}</div>{method !== 'cash' ? <p className="sandbox-note"><ShieldCheck size={14} />{tr("Sandbox entry only. No money is charged.")}</p> : <Field label={tr("Cash received")}><input type="number" min="0" step="0.01" placeholder={(total / 100).toFixed(2)} value={tender} onChange={e => setTender(e.target.value)} /></Field>}<Button className="full checkout" disabled={!cart.length || busy || !shift} onClick={checkout}>{busy ? 'Processing…' : online ? t('Checkout') : 'Save offline draft'}<ArrowRight size={18} /></Button><Button className="full" variant="ghost" disabled={!cart.length || !online} onClick={async () => {
+            }}>{tr("Apply")}</button></div><details><summary>Invoice discount</summary><Field label="Discount type"><select value={discountType} onChange={e=>setDiscountType(e.target.value)}><option value="fixed">Fixed amount (EGP)</option><option value="percent">Percentage (%)</option></select></Field><Field label="Discount value"><input type="number" min="0" step="0.01" value={discountValue} onChange={e=>{setDiscountValue(e.target.value);setCouponData(null);}} /></Field>{discountValue && <><Field label="Reason (required)"><input maxLength="300" value={discountReason} onChange={e=>setDiscountReason(e.target.value)} /></Field><p className="hint">Cashier limits: {settings.cashier_discount_max_amount || 0} EGP and {settings.cashier_discount_max_percent || 0}%. Above either limit, an administrator must approve below. Discounts cannot exceed the subtotal.</p><Field label="Approving admin username (only above limits)"><input autoComplete="off" value={approvalUser} onChange={e=>setApprovalUser(e.target.value)} /></Field><Field label="Admin approval password"><input type="password" autoComplete="off" value={approvalPassword} onChange={e=>setApprovalPassword(e.target.value)} /></Field></>}</details>{[['Subtotal', subtotal], ['Discount', -discount], ['Tax', tax]].map(([n, v]) => <div className="total-row" key={n}><span>{t(n)}{n === 'Tax' ? ` (${settings.tax_percent || 0}%)` : ''}</span><span>{money(v)}</span></div>)}<div className="total-row grand"><span>{t('Total')}</span><strong>{money(total)}</strong></div><div className="payment-choices">{[['cash', 'Cash'], ['card', 'Card'], ['wallet', 'Wallet']].map(([key, label]) => <button className={key === method ? 'active' : ''} key={key} onClick={() => setMethod(key)}>{t(label)}</button>)}</div>{method !== 'cash' ? <p className="sandbox-note"><ShieldCheck size={14} />{tr("Sandbox entry only. No money is charged.")}</p> : <Field label={tr("Cash received")}><input type="number" min="0" step="0.01" placeholder={(total / 100).toFixed(2)} value={tender} onChange={e => setTender(e.target.value)} /></Field>}<Button className="full checkout" disabled={!cart.length || busy || !shift} onClick={checkout}>{busy ? 'Processing…' : online ? t('Checkout') : 'Save offline draft'}<ArrowRight size={18} /></Button><Button className="full" variant="ghost" disabled={!cart.length || !online} onClick={async () => {
             const label = prompt('Name this held bill');
             if (label) {
               try {
@@ -686,6 +695,12 @@ function SoldVsStock() {
   </Card>;
 }
 
+/** Audit-ready discount report, not a recomputation from current settings. */
+function DiscountReport() {
+  const {money} = useApp();
+  const [rows,,error] = useLoad(()=>api('/reports/discounts'));
+  return <Card title="Invoice discounts" subtitle="Saved values and reasons, newest 100 first"><LoadError error={error}/>{rows?.length ? <div className="table-wrap"><table><thead><tr><th>Sale</th><th>Date</th><th>Discount</th><th>Type / value</th><th>Reason</th><th>Approved by</th></tr></thead><tbody>{rows.map(r=><tr key={r.id}><td>#{r.id}</td><td>{r.created_at}</td><td>{money(r.discount_cents)}</td><td>{r.discount_type || 'coupon'} {r.discount_value || r.coupon}</td><td>{r.discount_reason || 'Coupon'}</td><td>{r.approver || 'Within role limits'}</td></tr>)}</tbody></table></div> : <p className="hint">No discounts recorded.</p>}</Card>;
+}
 function Reports() {
   const {
     money,
@@ -698,7 +713,7 @@ function Reports() {
   const max = Math.max(1, ...(data?.daily.map(d => d.revenue) || []));
   return <><Header title={tr("Reports")} description={tr("The numbers you need. Without the noise.")}><Button variant="secondary" disabled={!data} onClick={() => saveExcel(`/reports/daily.xlsx?lang=${document.documentElement.lang}`, 'tillpoint-daily-sales.xlsx', notify)}><Download size={16} />{tr("Export report")}</Button></Header><LoadError error={error} /><div className="dashboard-grid"><Card title={tr("Daily sales")} subtitle={tr("Last 30 trading days · gross sales before refunds")}>{data?.daily.length ? <div className="bar-chart">{data.daily.slice().reverse().map(d => <div className="bar-column" key={d.day} title={`${d.day}: ${money(d.revenue)}`}><span>{money(d.revenue)}</span><div style={{
               height: `${Math.max(3, d.revenue / max * 190)}px`
-            }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><SoldVsStock /><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
+            }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><DiscountReport /><SoldVsStock /><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
 }
 /**
  * Team: the administrator's account desk. Add a cashier (typed or generated password, shown once),
@@ -753,7 +768,7 @@ function SettingsPage() {
           await api('/settings', 'PUT', body);
           await loadSettings();
           notify('Settings saved');
-        }}><Field label={tr("Store name")} name="store_name" defaultValue={settings.store_name} required /><div className="form-grid"><Field label={tr("Currency")} name="currency" defaultValue={settings.currency || 'EGP'} pattern="[A-Z]{3}" required /><Field label={tr("Tax rate (%)")} name="tax_percent" type="number" min="0" max="100" step="0.01" defaultValue={settings.tax_percent || '0'} /></div><Field label={tr("Loyalty points per 100 currency units")} name="points_per_100" type="number" min="0" max="100" defaultValue={settings.points_per_100 || '1'} /><p className="hint">{tr("Taxes are exclusive and rounded per sale. Confirm local tax and receipt requirements before business use.")}</p></Form></Card><div><Card title={tr("Your data, in your hands")} subtitle={tr("Keep a copy outside the store")}><p className="body-copy">{tr("Download a JSON export of your business records. Passwords and access tokens are never included.")}</p><Button variant="secondary" onClick={async () => download('tillpoint-business-backup.json', await api('/backup'))}><Download size={17} />{tr("Export business data")}</Button></Card><Card title={tr("Payment connections")} subtitle={tr("A safe boundary for this release")}><div className="connection-row"><span className="mini-icon"><Wallet size={20} /></span><div><strong>{tr("Card & wallet")}</strong><small>{tr("Isolated sandbox adapter")}</small></div><Badge tone="amber">{tr("Sandbox")}</Badge></div><p className="hint">{tr("No real charges, refunds, card collection, or external payment processing. Cash entries record physical payments only.")}</p></Card></div></div><Card title={tr("Coupons")} subtitle={tr("Simple, transparent percentage discounts")} action={<Button variant="secondary" onClick={() => setAddCoupon(true)}><Plus size={16} />{tr("Add coupon")}</Button>}>{couponRows?.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Code")}</th><th>{tr("Discount")}</th><th>{tr("Status")}</th><th /></tr></thead><tbody>{couponRows.map(c => <tr key={c.code}><td><strong>{c.code}</strong></td><td>{c.percent}%</td><td><Badge tone={c.active ? '' : 'neutral'}>{c.active ? 'Active' : 'Inactive'}</Badge></td><td><Button variant="ghost" onClick={async () => {
+        }}><Field label={tr("Store name")} name="store_name" defaultValue={settings.store_name} required /><div className="form-grid"><Field label={tr("Currency")} name="currency" defaultValue={settings.currency || 'EGP'} pattern="[A-Z]{3}" required /><Field label={tr("Tax rate (%)")} name="tax_percent" type="number" min="0" max="100" step="0.01" defaultValue={settings.tax_percent || '0'} /></div><Field label="Cashier maximum invoice discount (EGP)" name="cashier_discount_max_amount" type="number" min="0" max="1000000" step="0.01" defaultValue={settings.cashier_discount_max_amount || '0'} /><Field label="Cashier maximum invoice discount (%)" name="cashier_discount_max_percent" type="number" min="0" max="100" step="0.01" defaultValue={settings.cashier_discount_max_percent || '0'} /><Field label={tr("Loyalty points per 100 currency units")} name="points_per_100" type="number" min="0" max="100" defaultValue={settings.points_per_100 || '1'} /><p className="hint">{tr("Taxes are exclusive and rounded per sale. Confirm local tax and receipt requirements before business use.")}</p></Form></Card><div><Card title={tr("Your data, in your hands")} subtitle={tr("Keep a copy outside the store")}><p className="body-copy">{tr("Download a JSON export of your business records. Passwords and access tokens are never included.")}</p><Button variant="secondary" onClick={async () => download('tillpoint-business-backup.json', await api('/backup'))}><Download size={17} />{tr("Export business data")}</Button></Card><Card title={tr("Payment connections")} subtitle={tr("A safe boundary for this release")}><div className="connection-row"><span className="mini-icon"><Wallet size={20} /></span><div><strong>{tr("Card & wallet")}</strong><small>{tr("Isolated sandbox adapter")}</small></div><Badge tone="amber">{tr("Sandbox")}</Badge></div><p className="hint">{tr("No real charges, refunds, card collection, or external payment processing. Cash entries record physical payments only.")}</p></Card></div></div><Card title={tr("Coupons")} subtitle={tr("Simple, transparent percentage discounts")} action={<Button variant="secondary" onClick={() => setAddCoupon(true)}><Plus size={16} />{tr("Add coupon")}</Button>}>{couponRows?.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Code")}</th><th>{tr("Discount")}</th><th>{tr("Status")}</th><th /></tr></thead><tbody>{couponRows.map(c => <tr key={c.code}><td><strong>{c.code}</strong></td><td>{c.percent}%</td><td><Badge tone={c.active ? '' : 'neutral'}>{c.active ? 'Active' : 'Inactive'}</Badge></td><td><Button variant="ghost" onClick={async () => {
                   await api('/coupons', 'POST', {
                     ...c,
                     active: c.active ? 0 : 1
