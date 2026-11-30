@@ -60,6 +60,20 @@ function createApp(db, {
     }
   };
   const requireRole = role => (req, res, next) => req.user.role === role ? next() : bad(res, 'Admin only', 403);
+  /**
+   * Normalise an Egyptian mobile number to +201XXXXXXXXX. Empty input stays empty (walk-in sale).
+   * Returns undefined when the number is present but not a valid Egyptian mobile.
+   */
+  const egyptPhone = value => {
+    const digits = String(value ?? '').replace(/[^0-9]/g, '');
+    if (!digits) return null;
+    let local = digits.startsWith('0020') ? digits.slice(4) : digits.startsWith('20') ? digits.slice(2) : digits;
+    if (local.startsWith('0')) local = local.slice(1);
+    return /^1[0125]\d{8}$/.test(local) ? `+20${local}` : undefined;
+  };
+  /** Public receipt links use an unguessable token, so a customer can open their own receipt without an account. */
+  const newReceiptToken = () => crypto.randomBytes(12).toString('base64url');
+
   const openShift = async userId => await db.prepare('SELECT * FROM shifts WHERE user_id=? AND closed_at IS NULL').get(userId);
 
   /* ---------- auth ---------- */
@@ -102,6 +116,37 @@ function createApp(db, {
       }
     });
   }));
+  // Public receipt: no login, only the token. Shows the store, the lines, the total and the phone on the invoice.
+  app.get('/api/receipt/:token', wrap(async (req, res) => {
+    const token = String(req.params.token || '');
+    if (!/^[A-Za-z0-9_-]{10,40}$/.test(token)) return bad(res, 'Receipt not found', 404);
+    const sale = await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,tax_cents,phone FROM sales WHERE receipt_token=?').get(token);
+    if (!sale) return bad(res, 'Receipt not found', 404);
+    const items = await db.prepare('SELECT name,qty,unit_price_cents FROM sale_items WHERE sale_id=?').all(sale.id);
+    res.json({ store: (await setting('store_name')) || 'Store', currency: (await setting('currency')) || 'EGP', sale, items });
+  }));
+
+  /** Public receipt page: plain HTML so it opens on any phone, no login and no JavaScript required. */
+  app.get('/r/:token', wrap(async (req, res) => {
+    const token = String(req.params.token || '');
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const sale = /^[A-Za-z0-9_-]{10,40}$/.test(token) ? await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,tax_cents,phone FROM sales WHERE receipt_token=?').get(token) : null;
+    if (!sale) return res.status(404).type('html').send('<!doctype html><title>Receipt</title><p style="font-family:system-ui;padding:2rem">This receipt link is not valid.</p>');
+    const items = await db.prepare('SELECT name,qty,unit_price_cents FROM sale_items WHERE sale_id=?').all(sale.id);
+    const money = cents => ((cents || 0) / 100).toFixed(2);
+    const rows = items.map(i => `<tr><td>${esc(i.name)}</td><td>${i.qty}</td><td style="text-align:right">${money(i.unit_price_cents * i.qty)}</td></tr>`).join('');
+    res.type('html').send(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Receipt #${sale.id}</title>
+<body style="font-family:system-ui;background:#f6f7f9;margin:0;padding:1.5rem">
+<div style="max-width:420px;margin:0 auto;background:#fff;border-radius:16px;padding:1.5rem;box-shadow:0 1px 3px rgba(0,0,0,.08)">
+<h1 style="font-size:1.1rem;margin:0 0 .25rem">${esc((await setting('store_name')) || 'Store')}</h1>
+<p style="color:#666;margin:0 0 1rem;font-size:.85rem">Receipt #${String(sale.id).padStart(4, '0')} · ${esc(sale.created_at)}</p>
+<table style="width:100%;border-collapse:collapse;font-size:.9rem"><tbody>${rows}</tbody></table>
+<p style="display:flex;justify-content:space-between;font-weight:600;border-top:1px solid #eee;padding-top:.75rem;margin-top:.75rem"><span>Total</span><span>${money(sale.total_cents)} ${esc((await setting('currency')) || 'EGP')}</span></p>
+${sale.phone ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer: ${esc(sale.phone)}</p>` : ''}
+<p style="color:#999;font-size:.75rem;margin-top:1rem">Thank you for shopping with us. Card and wallet entries in this store are sandbox records, not real charges.</p>
+</div></body></html>`);
+  }));
+
   app.use('/api', auth); // everything below needs a valid token
 
   // Cashiers see only the operational routes of their own counter, never management data.
@@ -434,13 +479,17 @@ function createApp(db, {
     if (paid < total) return bad(res, 'Payments do not cover the total');
     const change = paid - total;
     if (change > cashPaid) return bad(res, 'Only cash can be overpaid');
+    const phone = egyptPhone(b.phone);
+    if (phone === undefined) return bad(res, 'Enter an Egyptian mobile number like 01012345678');
+    const receiptToken = newReceiptToken();
     const sale = await tx(async () => {
-      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon) VALUES (?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon);
+      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon, phone, receiptToken);
       const id = Number(r.lastInsertRowid);
       for (const l of lines) {
         await db.prepare('INSERT INTO sale_items (sale_id,product_id,name,qty,unit_price_cents) VALUES (?,?,?,?,?)').run(id, l.p.id, l.p.name, l.qty, l.p.price_cents);
         await db.prepare('UPDATE products SET stock=stock-? WHERE id=?').run(l.qty, l.p.id);
       }
+      if (phone && b.customer_id) await db.prepare('UPDATE customers SET phone=COALESCE(NULLIF(phone, \'\'), ?) WHERE id=?').run(phone, b.customer_id);
       let cashLeft = change; // store the cash actually kept: reduce cash payments by the change given back
       for (const p of pays) {
         let amt = p.amount_cents;
@@ -464,7 +513,10 @@ function createApp(db, {
       discount_cents: discount,
       tax_cents: tax,
       total_cents: total,
-      change_cents: change
+      change_cents: change,
+      phone,
+      receipt_token: receiptToken,
+      receipt_url: `/receipt/${receiptToken}`
     });
   }));
   app.get('/api/sales', wrap(async (req, res) => {
@@ -548,6 +600,52 @@ function createApp(db, {
       byMethod,
       top,
       low
+    });
+  }));
+  /**
+   * GET /api/reports/sold-vs-stock?from=YYYY-MM-DD&to=YYYY-MM-DD
+   * Per product and per category: units sold in the range, revenue, stock left, value left,
+   * days of cover from the sales velocity in that range, and a low-stock flag.
+   */
+  app.get('/api/reports/sold-vs-stock', requireRole('admin'), wrap(async (req, res) => {
+    const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+    const today = new Date().toISOString().slice(0, 10);
+    const from = day(req.query.from) || new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+    const to = day(req.query.to) || today;
+    const days = Math.max(1, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+    const rows = await db.prepare(`
+      SELECT p.id, p.sku, p.name, p.name_ar, p.stock, p.low_stock_at, p.price_cents, p.cost_cents,
+             c.name AS category,
+             COALESCE(SUM(CASE WHEN si.id IS NULL THEN 0 ELSE si.qty - si.returned_qty END), 0) AS sold,
+             COALESCE(SUM(CASE WHEN si.id IS NULL THEN 0 ELSE (si.qty - si.returned_qty) * si.unit_price_cents END), 0) AS revenue
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN sale_items si ON si.product_id = p.id
+        AND si.sale_id IN (SELECT id FROM sales WHERE status='completed' AND date(created_at) BETWEEN date(?) AND date(?))
+      WHERE p.active = 1
+      GROUP BY p.id
+      ORDER BY sold DESC, p.name`).all(from, to);
+    const products = rows.map(r => {
+      const perDay = r.sold / days;
+      return { ...r, stock_value_cents: r.stock * r.cost_cents, days_of_cover: perDay > 0 ? Math.round((r.stock / perDay) * 10) / 10 : null, low: r.stock <= r.low_stock_at };
+    });
+    const categories = {};
+    for (const r of products) {
+      const key = r.category || 'Uncategorised';
+      const c = categories[key] || (categories[key] = { category: key, sold: 0, revenue: 0, stock: 0, stock_value_cents: 0, products: 0 });
+      c.sold += r.sold; c.revenue += r.revenue; c.stock += r.stock; c.stock_value_cents += r.stock_value_cents; c.products += 1;
+    }
+    res.json({
+      from, to, days,
+      products,
+      categories: Object.values(categories).sort((a, b) => b.revenue - a.revenue),
+      totals: {
+        sold: products.reduce((s, p) => s + p.sold, 0),
+        revenue: products.reduce((s, p) => s + p.revenue, 0),
+        stock: products.reduce((s, p) => s + p.stock, 0),
+        stock_value_cents: products.reduce((s, p) => s + p.stock_value_cents, 0),
+        low: products.filter(p => p.low).length
+      }
     });
   }));
   app.get('/api/users', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare('SELECT id,username,name,role FROM users').all())));
