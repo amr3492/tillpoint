@@ -40,7 +40,7 @@ function extendApi(app, db, { wrap, bad, requireRole, readProduct }) {
   app.get('/api/backup', admin, wrap(async (req,res) => {
     // Exclude passwords and tokens. This is a business-data export, not a credential backup.
     const data={};
-    for (const table of ['categories','products','customers','shifts','sales','sale_items','payments','returns','held_bills','coupons','settings','stock_events','suppliers','purchases','purchase_items','purchase_receipts','purchase_receipt_items','team_events','shift_events','order_events']) data[table]=await db.prepare(`SELECT * FROM ${table}`).all();
+    for (const table of ['categories','products','customers','shifts','sales','sale_items','payments','returns','held_bills','coupons','settings','stock_events','suppliers','purchases','purchase_items','purchase_receipts','purchase_receipt_items','team_events','shift_events','order_events','crm_notes','crm_tasks']) data[table]=await db.prepare(`SELECT * FROM ${table}`).all();
     res.json({version:1,exported_at:new Date().toISOString(),credential_backup:false,data});
   }));
   // Daily sales totals (last 30 days unless a from/to range is given). Shared with the Excel export.
