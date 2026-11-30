@@ -14,6 +14,7 @@ const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
 const { soldVsStock } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
+const { registerInsights } = require('./insights');
 const { registerCrm } = require('./crm');
 const { registerOrders } = require('./orders');
 const { registerPurchasing } = require('./purchasing');
@@ -183,6 +184,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
   registerPurchasing(app,db,{wrap,bad,requireRole});
   registerOrders(app,db,{wrap,bad,requireRole});
   registerCrm(app,db,{wrap,bad,requireRole});
+  registerInsights(app,db,{wrap,requireRole});
   /* ---------- settings & catalogue ---------- */
   app.get('/api/settings', wrap(async (req, res) => res.json(Object.fromEntries((await db.prepare('SELECT key,value FROM settings').all()).map(r => [r.key, r.value])))));
   app.put('/api/settings', requireRole('admin'), wrap(async (req, res) => {
@@ -551,8 +553,10 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       }
       if (b.customer_id) {
         // loyalty points: N points per 100 currency units spent
-        const pts = Math.floor(total / 10000) * Number((await setting('points_per_100')) || 1);
+        const pts = Math.floor(Math.floor(total / 10000) * Number((await setting('points_per_100')) ?? 1));
         await db.prepare('UPDATE customers SET points=points+? WHERE id=?').run(pts, Number(b.customer_id));
+        await db.prepare('UPDATE sales SET points_earned=? WHERE id=?').run(pts,id);
+        if(pts) await db.prepare('INSERT INTO loyalty_events(customer_id,sale_id,delta,reason) VALUES(?,?,?,?)').run(Number(b.customer_id),id,pts,'Sale points');
       }
       return id;
     });
@@ -609,6 +613,13 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       await db.prepare("UPDATE stock_events SET kind='return',actor_id=?,reference=?,reason=? WHERE id=(SELECT MAX(id) FROM stock_events WHERE product_id=?)").run(req.user.id,`sale:${s.id}`,String(req.body.reason||'Return').slice(0,300),row.product_id);
     }
     const prior=await db.prepare('SELECT COALESCE(SUM(refund_cents),0) total, COALESCE(SUM(cash_refund_cents),0) cash FROM returns WHERE sale_id=?').get(s.id);
+    // Reverse only points this sale demonstrably earned, cumulatively across partial returns.
+    // Old sales have zero recorded earned points; never guess or rewrite a historical balance.
+    if(s.customer_id && s.points_earned){
+      const reversed=Math.round(s.points_earned*(prior.total+refund)/(s.total_cents||1));
+      const delta=Math.max(0,reversed-(s.points_reversed||0));
+      if(delta){await db.prepare('UPDATE customers SET points=MAX(0,points-?) WHERE id=?').run(delta,s.customer_id);await db.prepare('UPDATE sales SET points_reversed=? WHERE id=?').run(reversed,s.id);await db.prepare('INSERT INTO loyalty_events(customer_id,sale_id,delta,reason) VALUES(?,?,?,?)').run(s.customer_id,s.id,-delta,'Return points reversal');}
+    }
     const originalCash=(await db.prepare("SELECT COALESCE(SUM(amount_cents),0) v FROM payments WHERE sale_id=? AND method='cash'").get(s.id)).v;
     const cashRefund=Math.round((prior.total+refund)*originalCash/(s.total_cents||1))-prior.cash;
     const r=await db.prepare('INSERT INTO returns (sale_id,user_id,shift_id,refund_cents,cash_refund_cents,reason) VALUES (?,?,?,?,?,?)').run(s.id,req.user.id,shift.id,refund,cashRefund,String(req.body.reason||''));
