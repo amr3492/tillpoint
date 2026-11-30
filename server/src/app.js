@@ -14,6 +14,7 @@ const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
 const { soldVsStock } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
+const { registerOrders } = require('./orders');
 const { registerPurchasing } = require('./purchasing');
 const { invoiceDiscount } = require('./discounts');
 const { PaymentAdapter } = require('./payments');
@@ -179,6 +180,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     return allowed ? next() : bad(res,'Administrator panel only',403);
   });
   registerPurchasing(app,db,{wrap,bad,requireRole});
+  registerOrders(app,db,{wrap,bad,requireRole});
   /* ---------- settings & catalogue ---------- */
   app.get('/api/settings', wrap(async (req, res) => res.json(Object.fromEntries((await db.prepare('SELECT key,value FROM settings').all()).map(r => [r.key, r.value])))));
   app.put('/api/settings', requireRole('admin'), wrap(async (req, res) => {
@@ -521,10 +523,14 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     if (change > cashPaid) return bad(res, 'Only cash can be overpaid');
     const phone = egyptPhone(b.phone);
     if (phone === undefined) return bad(res, 'Enter an Egyptian mobile number like 01012345678');
+    if (b.fulfillment_status && !['new','collected'].includes(b.fulfillment_status)) return bad(res,'Choose immediate collection or new order');
     const receiptToken = newReceiptToken();
     const sale = await tx(async () => {
       const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token,discount_type,discount_value,discount_reason,discount_approved_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon, phone, receiptToken, manual.type, manual.value, manual.reason, approvedBy);
       const id = Number(r.lastInsertRowid);
+      const fulfillment = b.fulfillment_status || 'collected';
+      await db.prepare('UPDATE sales SET fulfillment_status=? WHERE id=?').run(fulfillment,id);
+      await db.prepare('INSERT INTO order_events(sale_id,actor_id,to_status,reason) VALUES(?,?,?,?)').run(id,req.user.id,fulfillment,'Checkout');
       for (const l of lines) {
         await db.prepare('INSERT INTO sale_items (sale_id,product_id,name,qty,unit_price_cents) VALUES (?,?,?,?,?)').run(id, l.p.id, l.p.name, l.qty, l.p.price_cents);
         await db.prepare('UPDATE products SET stock=stock-? WHERE id=?').run(l.qty, l.p.id);
