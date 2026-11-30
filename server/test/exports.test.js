@@ -57,9 +57,12 @@ test('report exports download as real Excel workbooks with the report figures in
   try {
     const paths = [
       '/api/reports/daily.xlsx',
+      '/api/reports/daily-products.xlsx?lang=ar',
       '/api/reports/sold-vs-stock.xlsx?lang=ar',
       '/api/reports/closeout.xlsx',
-      '/api/admin/shifts.xlsx'
+      '/api/admin/shifts.xlsx',
+      '/api/reports/discounts.xlsx?lang=ar',
+      '/api/reports/stock-insights.xlsx?lang=ar'
     ];
     for (const path of paths) {
       const file = await app.download(path, app.admin);
@@ -86,6 +89,11 @@ test('report exports download as real Excel workbooks with the report figures in
     // The daily sheet totals the day's single sale of 20.00.
     const daily = unzip((await app.download('/api/reports/daily.xlsx', app.admin)).buffer);
     assert.match(daily['xl/worksheets/sheet1.xml'], /<v>20<\/v>/);
+
+    const insights = unzip((await app.download('/api/reports/stock-insights.xlsx?lang=ar', app.admin)).buffer);
+    assert.match(insights['xl/worksheets/sheet1.xml'], /rightToLeft="1"/);
+    assert.match(insights['xl/worksheets/sheet1.xml'], /Milk 1L/);
+    assert.match(insights['xl/worksheets/sheet1.xml'], /<v>720<\/v>/);
 
     // Cashiers cannot pull admin reports, in Excel or in JSON.
     for (const path of paths) assert.equal((await app.download(path, app.cashier)).status, 403, `${path} should refuse cashiers`);
