@@ -55,7 +55,7 @@ async function openDb(file) {
       detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
   `);
   // Additive upgrades for stores created before these columns existed. Each one is tried once and ignored if present.
-  for (const statement of ['ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
+  for (const statement of ['ALTER TABLE sales ADD COLUMN discount_type TEXT', 'ALTER TABLE sales ADD COLUMN discount_value REAL', 'ALTER TABLE sales ADD COLUMN discount_reason TEXT', 'ALTER TABLE sales ADD COLUMN discount_approved_by INTEGER', 'ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
     try { await client.execute(statement); } catch { /* column already exists */ }
   }
   const context = new AsyncLocalStorage();
