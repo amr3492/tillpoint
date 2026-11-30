@@ -11,8 +11,9 @@
  * Money is written as a number in major units (cents / 100) with a #,##0.00 format,
  * never as a pre-formatted string, so the reader can sum, sort and pivot the column.
  */
+const { stockInsights } = require('./insights');
 const { buildWorkbook } = require('./xlsx');
-const { soldVsStock, dailySales, closeout, shiftLedger, dayParam, today } = require('./reports');
+const { soldVsStock, dailyProducts, dailySales, closeout, shiftLedger, dayParam, today } = require('./reports');
 
 /** Column headers and sheet text in both interface languages. */
 const TEXT = {
@@ -142,6 +143,25 @@ function registerExcelRoutes(app, db, { wrap, bad, requireRole }) {
   const admin = requireRole('admin');
   const langOf = req => (String(req.query.lang || '').toLowerCase().startsWith('ar') ? 'ar' : 'en');
   const money = code => `${code}`;
+
+  app.get('/api/reports/discounts.xlsx',admin,wrap(async(req,res)=>{
+    const ar=langOf(req)==='ar';
+    const rows=await db.prepare('SELECT s.id,s.created_at,s.discount_cents,s.discount_type,s.discount_value,s.discount_reason,s.coupon,u.name approver FROM sales s LEFT JOIN users u ON u.id=s.discount_approved_by WHERE s.discount_cents>0 ORDER BY s.id DESC LIMIT 100').all();
+    send(res,buildWorkbook([{name:ar?'الخصومات':'Discounts',title:ar?'خصومات الفواتير':'Invoice discounts',rightToLeft:ar,columns:[{header:ar?'فاتورة':'Sale',width:12,integer:true},{header:ar?'التاريخ':'Date',width:22},{header:ar?'الخصم':'Discount',width:18,money:true},{header:ar?'النوع':'Type',width:16},{header:ar?'القيمة':'Value',width:12},{header:ar?'السبب':'Reason',width:35},{header:ar?'اعتماد':'Approver',width:24}],rows:rows.map(r=>[r.id,r.created_at,units(r.discount_cents),r.discount_type||'coupon',r.discount_value||r.coupon||'',r.discount_reason||'Coupon',r.approver||'Within role limits']),totals:[ar?'الإجمالي':'Total','',units(rows.reduce((s,r)=>s+r.discount_cents,0))]}]),'tillpoint-discounts.xlsx');
+  }));
+  app.get('/api/reports/stock-insights.xlsx',admin,wrap(async(req,res)=>{
+    const ar=langOf(req)==='ar',data=await stockInsights(db);
+    send(res,buildWorkbook([{name:ar?'المخزون':'Stock insights',title:ar?'قيمة المخزون بالتكلفة المسجلة':'Stock at stored cost',subtitle:ar?'ليس تقييم FIFO. تاريخ آخر استلام ليس عمر الوحدات. الاقتراحات تحتاج مراجعة.':'Not FIFO. Receipt recency is not unit age. Review reorder suggestions.',rightToLeft:ar,columns:[{header:ar?'المنتج':'Product',width:35},{header:'SKU',width:16},{header:ar?'الكمية':'Stock',width:12,integer:true},{header:ar?'القيمة':'Value',width:18,money:true},{header:ar?'مبيعات ٣٠ يوم':'Sold 30d',width:16,integer:true},{header:ar?'آخر بيع':'Last sale',width:22},{header:ar?'أيام منذ الاستلام':'Days since receipt',width:22},{header:ar?'طلب مقترح':'Suggested reorder',width:20,integer:true}],rows:data.products.map(p=>[p.name,p.sku,p.stock,units(p.value_cents),p.sold_30d,p.last_sold_at||'',p.days_since_receipt??(ar?'غير معروف':'Unknown baseline'),p.suggested_reorder]),totals:[ar?'الإجمالي':'Total','',data.products.reduce((s,p)=>s+p.stock,0),units(data.products.reduce((s,p)=>s+p.value_cents,0))]}]),'tillpoint-stock-insights.xlsx');
+  }));
+  app.get('/api/reports/daily-products.xlsx', admin, wrap(async (req,res) => {
+    const lang=langOf(req),ar=lang==='ar',report=await dailyProducts(db,req.query.day);
+    send(res,buildWorkbook([{
+      name:ar?'منتجات اليوم':'Daily products',rightToLeft:ar,title:ar?'المنتجات المباعة اليوم':'Products sold today',
+      subtitle:`${report.day} · Africa/Cairo · ${ar?'المخزون الحالي وقت التصدير':'Stock is current at export time'}`,
+      columns:[{header:ar?'المنتج':'Product',width:30},{header:'SKU',width:18},{header:ar?'سعر البيع للوحدة':'Sale unit price',money:true,width:20},{header:ar?'الكمية المباعة':'Units sold',integer:true},{header:ar?'المرتجع':'Returned',integer:true},{header:ar?'الصافي':'Net units',integer:true},{header:ar?'قيمة البنود قبل الخصم والضريبة':'Line value before discounts/tax',money:true,width:30},{header:ar?'المتبقي حالياً':'Stock left now',integer:true,width:20}],
+      rows:report.products.map(p=>[ar?(p.name_ar||p.name):p.name,p.sku,units(p.unit_price_cents),p.sold,p.returned,p.net_units,units(p.line_value_cents),p.stock])
+    }]),`tillpoint-daily-products-${report.day}.xlsx`);
+  }));
 
   // GET /api/reports/daily.xlsx?from=&to=&lang=  — one row per trading day with orders and revenue.
   app.get('/api/reports/daily.xlsx', admin, wrap(async (req, res) => {
