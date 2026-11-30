@@ -1,21 +1,14 @@
 /** Optional API features kept separate from checkout so external AI failures cannot break sales. */
 const { parse } = require('csv-parse/sync');
+const { closeout: closeoutReport, dailySales } = require('./reports');
 
 function extendApi(app, db, { wrap, bad, requireRole, readProduct }) {
   const admin = requireRole('admin');
+  // End-of-day review: cashier totals and drawer reconciliation for one UTC day.
+  // The Excel export in excel.js reads the same function, so the download matches this view.
   app.get('/api/reports/closeout',admin,wrap(async (req,res) => {
-    const day=String(req.query.day||new Date().toISOString().slice(0,10));
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return bad(res,'Use YYYY-MM-DD');
-    const cashiers=await db.prepare(`SELECT u.id,u.name,
-      (SELECT COUNT(*) FROM sales WHERE user_id=u.id AND date(created_at)=?) sales,
-      (SELECT COALESCE(SUM(total_cents),0) FROM sales WHERE user_id=u.id AND date(created_at)=?) revenue,
-      (SELECT COALESCE(SUM(refund_cents),0) FROM returns WHERE user_id=u.id AND date(created_at)=?) refunds
-      FROM users u ORDER BY u.name`).all(day,day,day);
-    const shifts=await db.prepare(`SELECT s.*,u.name cashier,
-      (SELECT COALESCE(SUM(p.amount_cents),0) FROM payments p JOIN sales x ON x.id=p.sale_id WHERE x.shift_id=s.id AND p.method='cash') cash_sales,
-      (SELECT COALESCE(SUM(cash_refund_cents),0) FROM returns WHERE shift_id=s.id) cash_returns
-      FROM shifts s JOIN users u ON u.id=s.user_id WHERE date(s.opened_at)=? OR date(s.closed_at)=? ORDER BY s.id DESC`).all(day,day);
-    res.json({day,timezone:'UTC',cashiers,shifts});
+    if(req.query.day && !/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.day)))return bad(res,'Use YYYY-MM-DD');
+    res.json(await closeoutReport(db, req.query.day));
   }));
   app.get('/api/coupons', admin, wrap(async (req,res) => res.json(await db.prepare('SELECT * FROM coupons ORDER BY code').all())));
   app.post('/api/coupons', admin, wrap(async (req,res) => {
@@ -50,8 +43,9 @@ function extendApi(app, db, { wrap, bad, requireRole, readProduct }) {
     for (const table of ['categories','products','customers','shifts','sales','sale_items','payments','returns','held_bills','coupons','settings']) data[table]=await db.prepare(`SELECT * FROM ${table}`).all();
     res.json({version:1,exported_at:new Date().toISOString(),credential_backup:false,data});
   }));
+  // Daily sales totals (last 30 days unless a from/to range is given). Shared with the Excel export.
   app.get('/api/reports/daily', admin, wrap(async (req,res) => {
-    res.json(await db.prepare("SELECT date(created_at) day,COUNT(*) orders,SUM(total_cents) revenue FROM sales GROUP BY date(created_at) ORDER BY day DESC LIMIT 30").all());
+    res.json(await dailySales(db, { from: req.query.from, to: req.query.to, limit: 30 }));
   }));
   app.patch('/api/customers/:id', wrap(async (req,res) => {
     const {name,phone=null,email=null}=req.body || {};
