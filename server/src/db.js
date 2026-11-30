@@ -55,12 +55,14 @@ async function openDb(file) {
       detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
   `);
   // Additive upgrades for stores created before these columns existed. Each one is tried once and ignored if present.
-  for (const statement of ["ALTER TABLE sales ADD COLUMN fulfillment_status TEXT NOT NULL DEFAULT 'collected'", 'ALTER TABLE sales ADD COLUMN fulfillment_note TEXT', 'ALTER TABLE sales ADD COLUMN discount_type TEXT', 'ALTER TABLE sales ADD COLUMN discount_value REAL', 'ALTER TABLE sales ADD COLUMN discount_reason TEXT', 'ALTER TABLE sales ADD COLUMN discount_approved_by INTEGER', 'ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
+  for (const statement of ["ALTER TABLE sales ADD COLUMN fulfillment_status TEXT NOT NULL DEFAULT 'collected'", 'ALTER TABLE sales ADD COLUMN fulfillment_note TEXT', "ALTER TABLE customers ADD COLUMN stage TEXT NOT NULL DEFAULT 'customer'", "ALTER TABLE customers ADD COLUMN tags TEXT NOT NULL DEFAULT ''", 'ALTER TABLE sales ADD COLUMN discount_type TEXT', 'ALTER TABLE sales ADD COLUMN discount_value REAL', 'ALTER TABLE sales ADD COLUMN discount_reason TEXT', 'ALTER TABLE sales ADD COLUMN discount_approved_by INTEGER', 'ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
     try { await client.execute(statement); } catch { /* column already exists */ }
   }
   // One baseline per existing product, then database triggers cover every stock write,
   // including CSV imports, direct catalogue edits, sales and returns. Never invent prior movements.
   await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS crm_notes(id INTEGER PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),actor_id INTEGER,body TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS crm_tasks(id INTEGER PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),actor_id INTEGER,title TEXT NOT NULL,due_at TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS order_events(id INTEGER PRIMARY KEY,sale_id INTEGER NOT NULL REFERENCES sales(id),actor_id INTEGER,from_status TEXT,to_status TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS stock_events (id INTEGER PRIMARY KEY,product_id INTEGER NOT NULL,delta INTEGER NOT NULL,balance INTEGER NOT NULL,kind TEXT NOT NULL DEFAULT 'change',reason TEXT NOT NULL DEFAULT '',actor_id INTEGER,reference TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     INSERT INTO stock_events(product_id,delta,balance,kind,reason) SELECT id,stock,stock,'baseline','Stock at ledger activation; earlier history is not reconstructed' FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_events e WHERE e.product_id=p.id);
