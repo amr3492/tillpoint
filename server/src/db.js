@@ -61,6 +61,7 @@ async function openDb(file) {
   // One baseline per existing product, then database triggers cover every stock write,
   // including CSV imports, direct catalogue edits, sales and returns. Never invent prior movements.
   await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS maintenance_events(id INTEGER PRIMARY KEY,actor_id INTEGER NOT NULL,reason TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS loyalty_events(id INTEGER PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),sale_id INTEGER,delta INTEGER NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS crm_notes(id INTEGER PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),actor_id INTEGER,body TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS crm_tasks(id INTEGER PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),actor_id INTEGER,title TEXT NOT NULL,due_at TEXT NOT NULL,done INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
