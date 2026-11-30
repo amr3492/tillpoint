@@ -23,3 +23,41 @@
 - SMS notifications and verified messaging provider.
 
 No claim is made that these planned integrations are already implemented. Card/wallet entries are explicitly sandboxed. A browser print dialog is not a direct hardware integration.
+
+## Customer receipts and the CRM handoff (design note, not yet built)
+
+### Customer data Tillpoint will hold
+- `customers.phone` normalised to `+201XXXXXXXXX` at entry, `name`, `created_at`.
+- Derived per customer: first purchase date, last purchase date, purchase count, lifetime total, average basket, loyalty points.
+- Sales keep their own `phone` copy so a walk-in receipt is still traceable to a number without creating a contact.
+
+### Connector contract (versioned)
+- `GET /api/export/v1/customers` — paged JSON: `{version:"1", customers:[{external_id, phone, name, first_purchase_at, last_purchase_at, purchases, lifetime_cents, points}]}`.
+- `GET /api/export/v1/sales?since=` — paged JSON of completed sales with line items and the customer phone.
+- `POST /api/webhooks/v1/subscriptions` — an admin registers a URL and secret; Tillpoint then posts `customer.created` and `sale.completed` events signed with HMAC-SHA256 over the raw body, with retries and a delivery log.
+- Pull and push are both offered so a CRM can start with a backfill and then follow live events.
+- Everything above is a documented contract; none of it is live yet.
+
+### The CRM module (inside Tillpoint, not a separate app)
+Decided architecture: one platform, one login, one database, one UI, one shared customers table. The CRM is a module, not another product.
+
+Modules in the finished platform: Sales, Inventory & Purchasing, Customers/CRM, Shifts, Reports, Integrations hub.
+
+The Customers/CRM module adds contacts and leads on top of the existing customers table: timeline per contact (sales, notes, follow-ups), pipeline stages, tasks and follow-ups, notes and tags, segmentation by purchase history, and the versioned export/webhook contract below for anything outside the platform.
+
+Import paths: CSV, Google Contacts and Gmail contacts through OAuth that Amr authorises himself, and a generic webhook/API intake with a small connector framework. The Integrations hub is where each connector lives, with its state shown plainly: connected, needs authorisation, or not available on a free tier.
+
+Honest limits, stated in the UI and docs: CSV, Google APIs, webhooks and the internal Tillpoint connector work for free; WhatsApp Business, Instagram and Facebook messaging, and LinkedIn need paid or verified business APIs, so they ship as disabled adapters with a note, never as fake "connected" states. Credentials are collected only through vault links, never in chat.
+
+Build order: WhatsApp receipt, stock movement ledger and purchasing, order lifecycle, barcode-first register, live admin pulse, then the CRM module, then the Integrations hub.
+
+This section is a plan. No CRM code exists in this repository.
+
+## Delivered: invoice discounts, receipt sharing and purchasing
+- Fixed EGP or percentage invoice discounts, capped at subtotal before tax, with a saved reason.
+- Cashier amount and percent limits in Settings. Exceeding either requires an active administrator's in-person approval for that checkout. Approval passwords are never stored.
+- Receipt and discount report retain type, value, reason and approving administrator. Daily Excel includes discount totals.
+- Optional Egyptian mobile capture and clearly manual WhatsApp receipt sharing. Public receipts mask the phone. Automatic Business API delivery remains disconnected.
+- Internal supplier records and purchase drafts. Drafts do not contact suppliers or spend money.
+- Partial and full goods receipts, over-receipt checks and dated receiving records. Unit cost follows the latest receipt, not FIFO or weighted-average accounting.
+- Stock movement ledger begins with an activation baseline. Database triggers record later stock changes; sale, return, receipt and adjustment routes add provenance. Earlier history is not reconstructed.
