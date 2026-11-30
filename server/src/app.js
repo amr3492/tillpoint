@@ -12,7 +12,7 @@ const crypto = require('node:crypto');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
-const { soldVsStock } = require('./reports');
+const { soldVsStock, dailyProducts } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
 const { registerInsights } = require('./insights');
 const { registerCrm } = require('./crm');
@@ -358,6 +358,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     return { cash_sales: cashSales, cash_returns: cashReturns };
   };
   /** Every admin change to a shift is written down with the reason, so the drawer history can be explained later. */
+  const shiftSnapshot = sh => ({ opening_cash_cents: sh.opening_cash_cents, counted_cash_cents: sh.counted_cash_cents, expected_cash_cents: sh.expected_cash_cents, closed_at: sh.closed_at });
   const auditShift = async (shiftId, actorId, action, detail) => await db.prepare('INSERT INTO shift_events (shift_id,actor_id,action,detail) VALUES (?,?,?,?)').run(shiftId, actorId, action, String(detail || ''));
   // GET /api/admin/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD&user_id=  — all shifts with times, duration and cash reconciliation.
   app.get('/api/admin/shifts', requireRole('admin'), wrap(async (req, res) => {
@@ -413,7 +414,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     if (!sh.closed_at) return bad(res, 'Shift is already open', 409);
     if (await openShift(sh.user_id)) return bad(res, 'That cashier already has another open shift', 409);
     await db.prepare('UPDATE shifts SET closed_at=NULL, counted_cash_cents=NULL, expected_cash_cents=NULL WHERE id=?').run(id);
-    await auditShift(id, req.user.id, 'reopened', reason);
+    await auditShift(id, req.user.id, 'reopened', JSON.stringify({ reason, before: shiftSnapshot(sh), after: { ...shiftSnapshot(sh), closed_at: null, counted_cash_cents: null, expected_cash_cents: null } }));
     res.json({ ok: true });
   }));
   // Correct a mistaken opening or counted amount without deleting the shift or its sales.
@@ -433,7 +434,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     const totals = await shiftTotals(id);
     const expected = nextOpening + totals.cash_sales - totals.cash_returns;
     await db.prepare('UPDATE shifts SET opening_cash_cents=?, counted_cash_cents=?, expected_cash_cents=? WHERE id=?').run(nextOpening, nextCounted, sh.closed_at ? expected : null, id);
-    await auditShift(id, req.user.id, 'adjusted', reason);
+    await auditShift(id, req.user.id, 'adjusted', JSON.stringify({ reason, before: shiftSnapshot(sh), after: { ...shiftSnapshot(sh), opening_cash_cents: nextOpening, counted_cash_cents: nextCounted, expected_cash_cents: sh.closed_at ? expected : null } }));
     res.json({ opening_cash_cents: nextOpening, counted_cash_cents: nextCounted, expected_cash_cents: sh.closed_at ? expected : null });
   }));
   // The audit trail for one shift, newest last.
@@ -768,6 +769,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     FROM team_events e LEFT JOIN users actor ON actor.id=e.actor_id LEFT JOIN users target ON target.id=e.target_id
     ORDER BY e.id DESC LIMIT 100`).all())));
 
+  app.get('/api/reports/daily-products', requireRole('admin'), wrap(async (req,res) => res.json(await dailyProducts(db,req.query.day))));
   registerExcelRoutes(app, db, { wrap, bad, requireRole });
   extendApi(app,db,{wrap,bad,requireRole,readProduct});
   app.use('/api', (req, res) => bad(res, 'Not found', 404));
