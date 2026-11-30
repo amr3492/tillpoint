@@ -74,3 +74,8 @@ The connector contract above remains planned. Internal CRM functionality is now 
 - Shared customer contacts, pipeline stages, comma-separated tags, private notes, internal follow-up tasks, purchase history and purchase-based segments.
 - Follow-ups are an internal list, not automatic reminders or outbound messages. Customer sales totals are before refunds, not accounting profit.
 - Integrations hub shows manual WhatsApp sharing and disconnected external adapters. Google OAuth imports, external webhooks, Meta messaging and LinkedIn connectors are not implemented or connected.
+
+## Delivered: loyalty, stock insights, appearance and install guidance
+- Integer loyalty earning and cumulative partial-return reversal for points recorded on new sales. Historical balances are not guessed. Redemption is disabled because no value or policy is configured.
+- Stored-cost valuation, last recorded receipt/sale dates, 30-day demand and 14-day reorder suggestions. Receipt recency is not FIFO lot aging; baseline stock age is explicitly unknown.
+- Device-local dark mode in Settings, installation guidance and the existing PWA shell. Browser install support varies. Service worker excludes APIs and public receipt pages from caching.
