@@ -81,14 +81,19 @@ test('reset-transactions clears sales and shifts but keeps accounts, products an
     await app.call('/api/products','POST',{sku:'SYN-1',name:'Synthetic item',price_cents:1000,stock:5},app.admin);
     await app.call('/api/customers','POST',{name:'Synthetic customer'},app.admin);
     await app.call('/api/admin/shifts/open','POST',{user_id:app.cashierId,opening_cash_cents:5000},app.admin);
-    // The phrase is required, so a stray call cannot wipe a live store.
-    assert.equal((await app.call('/api/admin/reset-transactions','POST',{},app.admin)).status,400);
-    const cleared=await app.call('/api/admin/reset-transactions','POST',{confirm:'DELETE TRANSACTIONS'},app.admin);
-    assert.equal(cleared.status,200);
-    assert.equal((await app.call('/api/admin/shifts','GET',undefined,app.admin)).body.shifts.length,0);
-    assert.equal((await app.call('/api/products','GET',undefined,app.admin)).body.length,1);
-    assert.equal((await app.call('/api/customers','GET',undefined,app.admin)).body.length,1);
-    assert.equal((await app.call('/api/users','GET',undefined,app.admin)).body.length,2);
+    // A live store cannot be emptied: the blanket reset is off unless the deployment enables it.
+    assert.equal((await app.call('/api/admin/reset-transactions','POST',{confirm:'DELETE TRANSACTIONS'},app.admin)).status,403);
+    process.env.ALLOW_DESTRUCTIVE_RESET='1';
+    try{
+      // Even when enabled, the phrase is required, so a stray call cannot wipe a live store.
+      assert.equal((await app.call('/api/admin/reset-transactions','POST',{},app.admin)).status,400);
+      const cleared=await app.call('/api/admin/reset-transactions','POST',{confirm:'DELETE TRANSACTIONS'},app.admin);
+      assert.equal(cleared.status,200);
+      assert.equal((await app.call('/api/admin/shifts','GET',undefined,app.admin)).body.shifts.length,0);
+      assert.equal((await app.call('/api/products','GET',undefined,app.admin)).body.length,1);
+      assert.equal((await app.call('/api/customers','GET',undefined,app.admin)).body.length,1);
+      assert.equal((await app.call('/api/users','GET',undefined,app.admin)).body.length,2);
+    } finally { delete process.env.ALLOW_DESTRUCTIVE_RESET; }
   } finally { await app.close(); }
 });
 
@@ -105,11 +110,19 @@ test('checkout stores a normalised phone and publishes a tokenised receipt witho
     // A bad Egyptian mobile number is refused instead of being stored as typed.
     const bad=await app.call('/api/sales','POST',{items:[{product_id:1,qty:1}],payments:[{method:'cash',amount_cents:2500}],phone:'12345'},app.cashier);
     assert.equal(bad.status,400);
-    // The public receipt needs no token header and shows the store, the lines and the phone.
+    // The public receipt needs no token header. It shows the store, the lines and a masked
+    // phone: the full number stays behind the login.
     const receipt=await app.call(`/api/receipt/${sale.body.receipt_token}`,'GET');
     assert.equal(receipt.status,200);
     assert.equal(receipt.body.sale.total_cents,5000);
-    assert.equal(receipt.body.sale.phone,'+201012345678');
+    assert.equal(receipt.body.sale.phone,undefined);
+    assert.equal(receipt.body.sale.phone_masked,'+2010*****678');
+    assert.ok(!JSON.stringify(receipt.body).includes('+201012345678'),'the full phone must not be in the public payload');
+    const page=await fetch(`${app.base}/r/${sale.body.receipt_token}`);
+    const html=await page.text();
+    assert.equal(page.status,200);
+    assert.ok(html.includes('+2010*****678'),'the receipt page shows the masked number');
+    assert.ok(!html.includes('+201012345678'),'the receipt page never shows the full number');
     assert.equal(receipt.body.items.length,1);
     assert.equal(receipt.body.store,'Synthetic store');
     // An invented token reveals nothing.
