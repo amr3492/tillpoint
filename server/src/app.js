@@ -73,6 +73,16 @@ function createApp(db, {
     if (local.startsWith('0')) local = local.slice(1);
     return /^1[0125]\d{8}$/.test(local) ? `+20${local}` : undefined;
   };
+  /**
+   * Mask a customer phone number for anything reachable without a login: keep the country
+   * prefix and the last three digits, hide the rest. The full number stays on the
+   * authenticated invoice and admin side only.
+   */
+  const maskPhone = value => {
+    const digits = String(value || '');
+    if (digits.length < 8) return '';
+    return `${digits.slice(0, 5)}${'*'.repeat(Math.max(3, digits.length - 8))}${digits.slice(-3)}`;
+  };
   /** Public receipt links use an unguessable token, so a customer can open their own receipt without an account. */
   const newReceiptToken = () => crypto.randomBytes(12).toString('base64url');
 
@@ -125,7 +135,9 @@ function createApp(db, {
     const sale = await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,tax_cents,phone FROM sales WHERE receipt_token=?').get(token);
     if (!sale) return bad(res, 'Receipt not found', 404);
     const items = await db.prepare('SELECT name,qty,unit_price_cents FROM sale_items WHERE sale_id=?').all(sale.id);
-    res.json({ store: (await setting('store_name')) || 'Store', currency: (await setting('currency')) || 'EGP', sale, items });
+    // The token link needs no login, so the customer's full number never leaves the server here.
+    const { phone, ...publicSale } = sale;
+    res.json({ store: (await setting('store_name')) || 'Store', currency: (await setting('currency')) || 'EGP', sale: { ...publicSale, phone_masked: maskPhone(phone) }, items });
   }));
 
   /** Public receipt page: plain HTML so it opens on any phone, no login and no JavaScript required. */
@@ -144,7 +156,7 @@ function createApp(db, {
 <p style="color:#666;margin:0 0 1rem;font-size:.85rem">Receipt #${String(sale.id).padStart(4, '0')} · ${esc(sale.created_at)}</p>
 <table style="width:100%;border-collapse:collapse;font-size:.9rem"><tbody>${rows}</tbody></table>
 <p style="display:flex;justify-content:space-between;font-weight:600;border-top:1px solid #eee;padding-top:.75rem;margin-top:.75rem"><span>Total</span><span>${money(sale.total_cents)} ${esc((await setting('currency')) || 'EGP')}</span></p>
-${sale.phone ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer: ${esc(sale.phone)}</p>` : ''}
+${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer: ${esc(maskPhone(sale.phone))}</p>` : ''}
 <p style="color:#999;font-size:.75rem;margin-top:1rem">Thank you for shopping with us. Card and wallet entries in this store are sandbox records, not real charges.</p>
 </div></body></html>`);
   }));
@@ -416,8 +428,11 @@ ${sale.phone ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer
   /**
    * POST /api/admin/reset-transactions — clears sales, returns, held bills and shifts before the store goes into real use.
    * Products, customers, users and settings are kept. The caller must type the confirm phrase, and the store is not touched otherwise.
+   * This is a setup tool, not a daily one: it is switched off unless the deployment sets
+   * ALLOW_DESTRUCTIVE_RESET=1, so a live store cannot be emptied by a single request.
    */
   app.post('/api/admin/reset-transactions', requireRole('admin'), wrap(async (req, res) => {
+    if (process.env.ALLOW_DESTRUCTIVE_RESET !== '1') return bad(res, 'Destructive reset is disabled in this environment', 403);
     if (String(req.body?.confirm || '') !== 'DELETE TRANSACTIONS') return bad(res, 'Type DELETE TRANSACTIONS to confirm');
     const counts = {};
     for (const table of ['payments', 'sale_items', 'returns', 'sales', 'held_bills', 'shift_events', 'shifts']) {
