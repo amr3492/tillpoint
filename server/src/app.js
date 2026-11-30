@@ -529,9 +529,26 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     const phone = egyptPhone(b.phone);
     if (phone === undefined) return bad(res, 'Enter an Egyptian mobile number like 01012345678');
     if (b.fulfillment_status && !['new','collected'].includes(b.fulfillment_status)) return bad(res,'Choose immediate collection or new order');
+    // Resolve identity before writing anything. A supplied phone is a stable CRM key,
+    // not a reason to guess a person's name or merge conflicting contacts.
+    let customerId = b.customer_id ? Number(b.customer_id) : null;
+    let selectedCustomer = customerId ? await db.prepare('SELECT * FROM customers WHERE id=?').get(customerId) : null;
+    if (customerId && !selectedCustomer) return bad(res,'Selected customer not found',404);
+    if (selectedCustomer && phone && selectedCustomer.phone && egyptPhone(selectedCustomer.phone)!==phone) return bad(res,'Invoice phone does not match the selected customer. Select the right contact or clear it.',409);
+    if (phone) {
+      const contacts=await db.prepare('SELECT id,phone FROM customers WHERE phone IS NOT NULL').all();
+      const matches=contacts.filter(c=>egyptPhone(c.phone)===phone);
+      if(matches.length>1 || (customerId && matches.length && matches[0].id!==customerId)) return bad(res,'Phone belongs to another contact or duplicate contacts. Review CRM before selling.',409);
+      if(!customerId && matches.length) customerId=matches[0].id;
+    }
     const receiptToken = newReceiptToken();
     const sale = await tx(async () => {
-      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token,discount_type,discount_value,discount_reason,discount_approved_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon, phone, receiptToken, manual.type, manual.value, manual.reason, approvedBy);
+      if(phone && !customerId) {
+        const created=await db.prepare('INSERT INTO customers(name,phone) VALUES(?,?)').run('Customer '+phone.slice(-4),phone);
+        customerId=Number(created.lastInsertRowid);
+      }
+      if(phone && customerId) await db.prepare("UPDATE customers SET phone=COALESCE(NULLIF(phone,''),?),stage='customer' WHERE id=?").run(phone,customerId);
+      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token,discount_type,discount_value,discount_reason,discount_approved_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, customerId, subtotal, discount, tax, total, coupon, phone, receiptToken, manual.type, manual.value, manual.reason, approvedBy);
       const id = Number(r.lastInsertRowid);
       const fulfillment = b.fulfillment_status || 'collected';
       await db.prepare('UPDATE sales SET fulfillment_status=? WHERE id=?').run(fulfillment,id);
@@ -541,7 +558,6 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
         await db.prepare('UPDATE products SET stock=stock-? WHERE id=?').run(l.qty, l.p.id);
         await db.prepare("UPDATE stock_events SET kind='sale',actor_id=?,reference=? WHERE id=(SELECT MAX(id) FROM stock_events WHERE product_id=?)").run(req.user.id,`sale:${id}`,l.p.id);
       }
-      if (phone && b.customer_id) await db.prepare('UPDATE customers SET phone=COALESCE(NULLIF(phone, \'\'), ?) WHERE id=?').run(phone, b.customer_id);
       let cashLeft = change; // store the cash actually kept: reduce cash payments by the change given back
       for (const p of pays) {
         let amt = p.amount_cents;
@@ -552,12 +568,12 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
         }
         if (amt > 0) await db.prepare('INSERT INTO payments (sale_id,method,amount_cents) VALUES (?,?,?)').run(id, p.method, amt);
       }
-      if (b.customer_id) {
+      if (customerId) {
         // loyalty points: N points per 100 currency units spent
         const pts = Math.floor(Math.floor(total / 10000) * Number((await setting('points_per_100')) ?? 1));
-        await db.prepare('UPDATE customers SET points=points+? WHERE id=?').run(pts, Number(b.customer_id));
+        await db.prepare('UPDATE customers SET points=points+? WHERE id=?').run(pts, customerId);
         await db.prepare('UPDATE sales SET points_earned=? WHERE id=?').run(pts,id);
-        if(pts) await db.prepare('INSERT INTO loyalty_events(customer_id,sale_id,delta,reason) VALUES(?,?,?,?)').run(Number(b.customer_id),id,pts,'Sale points');
+        if(pts) await db.prepare('INSERT INTO loyalty_events(customer_id,sale_id,delta,reason) VALUES(?,?,?,?)').run(customerId,id,pts,'Sale points');
       }
       return id;
     });
@@ -569,6 +585,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       total_cents: total,
       change_cents: change,
       phone,
+      customer_id: customerId,
       receipt_token: receiptToken,
       receipt_url: `/r/${receiptToken}`
     });
