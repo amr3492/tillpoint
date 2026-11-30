@@ -14,6 +14,7 @@ const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
 const { soldVsStock } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
+const { registerCrm } = require('./crm');
 const { registerOrders } = require('./orders');
 const { registerPurchasing } = require('./purchasing');
 const { invoiceDiscount } = require('./discounts');
@@ -181,6 +182,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
   });
   registerPurchasing(app,db,{wrap,bad,requireRole});
   registerOrders(app,db,{wrap,bad,requireRole});
+  registerCrm(app,db,{wrap,bad,requireRole});
   /* ---------- settings & catalogue ---------- */
   app.get('/api/settings', wrap(async (req, res) => res.json(Object.fromEntries((await db.prepare('SELECT key,value FROM settings').all()).map(r => [r.key, r.value])))));
   app.put('/api/settings', requireRole('admin'), wrap(async (req, res) => {
