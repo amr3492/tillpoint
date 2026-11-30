@@ -48,7 +48,16 @@ async function openDb(file) {
     CREATE TABLE IF NOT EXISTS shift_events (
       id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), actor_id INTEGER NOT NULL REFERENCES users(id),
       action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    -- Team changes (added, renamed, role changed, disabled, password reset, deleted) are
+    -- written down with who did it, so an owner can always explain an account later.
+    CREATE TABLE IF NOT EXISTS team_events (
+      id INTEGER PRIMARY KEY, actor_id INTEGER, target_id INTEGER, action TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
   `);
+  // Additive upgrades for stores created before these columns existed. Each one is tried once and ignored if present.
+  for (const statement of ['ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
+    try { await client.execute(statement); } catch { /* column already exists */ }
+  }
   const context = new AsyncLocalStorage();
   let tail = Promise.resolve();
   /** Execute parameterized SQL using the transaction belonging to this request. */
