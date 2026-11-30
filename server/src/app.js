@@ -50,16 +50,16 @@ function createApp(db, {
     // reads "Authorization: Bearer <jwt>"
     const h = req.headers.authorization || '';
     if (!h.startsWith('Bearer ')) return bad(res, 'Missing token', 401);
-    try {
-      const p = jwt.verify(h.slice(7), secret);
-      req.user = {
-        id: p.sub,
-        role: p.role
-      };
+    let payload;
+    try { payload = jwt.verify(h.slice(7), secret); } catch { return bad(res, 'Invalid or expired token', 401); }
+    // The token proves who signed in. Role and access are read from the database on every
+    // request, so disabling an account or changing a role applies at once, not in 12 hours.
+    db.prepare('SELECT id,name,role,active FROM users WHERE id=?').get(payload.sub).then(user => {
+      if (!user) return bad(res, 'Account no longer exists', 401);
+      if (user.active === 0) return bad(res, 'This account is disabled', 403);
+      req.user = { id: user.id, role: user.role, name: user.name };
       next();
-    } catch {
-      bad(res, 'Invalid or expired token', 401);
-    }
+    }).catch(next);
   };
   const requireRole = role => (req, res, next) => req.user.role === role ? next() : bad(res, 'Admin only', 403);
   /**
@@ -112,6 +112,7 @@ function createApp(db, {
     } = req.body || {};
     const u = typeof username === 'string' && (await db.prepare('SELECT * FROM users WHERE username=?').get(username.trim().toLowerCase()));
     if (!u || typeof password !== 'string' || !bcrypt.compareSync(password, u.password_hash)) return bad(res, 'Wrong username or password', 401);
+    if (u.active === 0) return bad(res, 'This account is disabled. Ask the store administrator to enable it.', 403);
     const token = jwt.sign({
       sub: u.id,
       role: u.role
@@ -633,24 +634,97 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
   app.get('/api/reports/sold-vs-stock', requireRole('admin'), wrap(async (req, res) => {
     res.json(await soldVsStock(db, { from: req.query.from, to: req.query.to }));
   }));
-  app.get('/api/users', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare('SELECT id,username,name,role FROM users').all())));
+  /* ---------- team management (admin only) ---------- */
+  /** Every team change is written down: who did it, to whose account, and why. */
+  const auditTeam = async (actorId, targetId, action, detail) => await db.prepare('INSERT INTO team_events (actor_id,target_id,action,detail) VALUES (?,?,?,?)').run(actorId, targetId, action, String(detail || ''));
+  /**
+   * A readable one-time password: no 0/O or 1/l lookalikes, because the admin reads it out
+   * or types it on the cashier's phone once and it is never shown again.
+   */
+  const temporaryPassword = () => {
+    const alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return Array.from(crypto.randomBytes(16), byte => alphabet[byte % alphabet.length]).join('');
+  };
+  /** How many admins could still sign in right now; the store must never drop to zero. */
+  const activeAdmins = async () => (await db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin' AND active=1").get()).c;
+  const validPassword = value => typeof value === 'string' && value.length >= 10;
+
+  // Everyone who can sign in, with their current state. Password hashes never leave the server.
+  app.get('/api/users', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare('SELECT id,username,name,role,active FROM users ORDER BY role, name').all())));
+
+  // Add a team member. The password can be typed by the admin or generated here, and a
+  // generated one is returned exactly once so it can be handed over.
   app.post('/api/users', requireRole('admin'), wrap(async (req, res) => {
-    const {
-      username,
-      name,
-      password,
-      role
-    } = req.body || {};
-    if (typeof username !== 'string' || !username.trim() || typeof name !== 'string' || typeof password !== 'string' || password.length < 10 || !['admin', 'cashier'].includes(role)) return bad(res, 'username, name, password (10+) and role required');
+    const { username, name, password, role } = req.body || {};
+    if (typeof username !== 'string' || !username.trim() || typeof name !== 'string' || !name.trim() || !['admin', 'cashier'].includes(role)) return bad(res, 'username, name and role (admin or cashier) required');
+    const generated = password === undefined || password === null || password === '';
+    const chosen = generated ? temporaryPassword() : password;
+    if (!validPassword(chosen)) return bad(res, 'Password must be at least 10 characters');
     try {
-      const r = await db.prepare('INSERT INTO users (username,name,password_hash,role) VALUES (?,?,?,?)').run(username.trim().toLowerCase(), name, bcrypt.hashSync(password, 10), role);
-      res.status(201).json({
-        id: Number(r.lastInsertRowid)
-      });
+      const result = await db.prepare('INSERT INTO users (username,name,password_hash,role) VALUES (?,?,?,?)').run(username.trim().toLowerCase(), name.trim(), bcrypt.hashSync(chosen, 10), role);
+      const id = Number(result.lastInsertRowid);
+      await auditTeam(req.user.id, id, 'created', `${role} account for ${name.trim()} (@${username.trim().toLowerCase()})`);
+      res.status(201).json({ id, username: username.trim().toLowerCase(), name: name.trim(), role, password: generated ? chosen : undefined, generated });
     } catch {
-      bad(res, 'Username taken', 409);
+      bad(res, 'That username is already taken', 409);
     }
   }));
+
+  // Rename, change role, or disable/enable an account. An admin cannot lock themselves out
+  // and the store can never be left without a working administrator.
+  app.patch('/api/users/:id', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const target = await db.prepare('SELECT id,username,name,role,active FROM users WHERE id=?').get(id);
+    if (!target) return bad(res, 'No such team member', 404);
+    const { name, role, active } = req.body || {};
+    const nextRole = role === undefined ? target.role : role;
+    const nextActive = active === undefined ? target.active : (active ? 1 : 0);
+    if (!['admin', 'cashier'].includes(nextRole)) return bad(res, 'Role must be admin or cashier');
+    if (id === req.user.id && (nextRole !== target.role || nextActive !== target.active)) return bad(res, 'You cannot change your own role or disable your own account');
+    const losesAdmin = target.role === 'admin' && target.active === 1 && (nextRole !== 'admin' || nextActive === 0);
+    if (losesAdmin && (await activeAdmins()) <= 1) return bad(res, 'The store needs at least one active administrator');
+    await db.prepare('UPDATE users SET name=?, role=?, active=? WHERE id=?').run(name === undefined ? target.name : String(name).trim() || target.name, nextRole, nextActive, id);
+    const changes = [];
+    if (name !== undefined && String(name).trim() && String(name).trim() !== target.name) changes.push(`name ${target.name} → ${String(name).trim()}`);
+    if (nextRole !== target.role) changes.push(`role ${target.role} → ${nextRole}`);
+    if (nextActive !== target.active) changes.push(nextActive ? 'enabled' : 'disabled');
+    if (changes.length) await auditTeam(req.user.id, id, nextActive === 0 && target.active === 1 ? 'disabled' : 'updated', `@${target.username}: ${changes.join(', ')}`);
+    res.json({ id, name: name === undefined ? target.name : String(name).trim() || target.name, role: nextRole, active: nextActive });
+  }));
+
+  // Reset a password. Like creation, a generated password is shown once and never stored in clear.
+  app.post('/api/users/:id/reset-password', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const target = await db.prepare('SELECT id,username FROM users WHERE id=?').get(id);
+    if (!target) return bad(res, 'No such team member', 404);
+    const generated = !req.body?.password;
+    const chosen = generated ? temporaryPassword() : req.body.password;
+    if (!validPassword(chosen)) return bad(res, 'Password must be at least 10 characters');
+    await db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(chosen, 10), id);
+    await auditTeam(req.user.id, id, 'password_reset', `@${target.username}: ${generated ? 'generated a temporary password' : 'set a password chosen by the administrator'}`);
+    res.json({ id, username: target.username, password: generated ? chosen : undefined, generated });
+  }));
+
+  // Remove an account that never traded. Accounts with sales, returns or shifts are kept and
+  // disabled instead, so the store's history always names a real person.
+  app.delete('/api/users/:id', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const target = await db.prepare('SELECT id,name,username,role,active FROM users WHERE id=?').get(id);
+    if (!target) return bad(res, 'No such team member', 404);
+    if (id === req.user.id) return bad(res, 'You cannot delete your own account');
+    if (target.role === 'admin' && target.active === 1 && (await activeAdmins()) <= 1) return bad(res, 'The store needs at least one active administrator');
+    const used = await db.prepare('SELECT (SELECT COUNT(*) FROM sales WHERE user_id=?) sales, (SELECT COUNT(*) FROM shifts WHERE user_id=?) shifts, (SELECT COUNT(*) FROM returns WHERE user_id=?) returns').get(id, id, id);
+    if (used.sales || used.shifts || used.returns) return bad(res, `This account has ${used.sales} sales, ${used.shifts} shifts and ${used.returns} returns. Disable it instead so the history keeps its name.`, 409);
+    await db.prepare('DELETE FROM users WHERE id=?').run(id);
+    await auditTeam(req.user.id, null, 'deleted', `${target.role} account @${target.username}`);
+    res.status(204).end();
+  }));
+
+  // The audit trail for accounts, newest first.
+  app.get('/api/team/events', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare(`SELECT e.id,e.action,e.detail,e.created_at,actor.name actor,target.name target
+    FROM team_events e LEFT JOIN users actor ON actor.id=e.actor_id LEFT JOIN users target ON target.id=e.target_id
+    ORDER BY e.id DESC LIMIT 100`).all())));
+
   registerExcelRoutes(app, db, { wrap, bad, requireRole });
   extendApi(app,db,{wrap,bad,requireRole,readProduct});
   app.use('/api', (req, res) => bad(res, 'Not found', 404));
