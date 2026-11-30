@@ -17,3 +17,13 @@
 .date-input{border:1px solid #dce5d7;border-radius:6px;background:white;color:#6b825a;padding:9px;font-size:11px}
 /* Long admin menus must scroll at shorter desktop heights, while keeping sign-out reachable. */
 .sidebar{overflow-y:auto}.sidebar>.brand,.sidebar>.store-switch,.sidebar>.nav-label,.sidebar>nav,.sidebar-bottom{flex-shrink:0}
+/* Dark mode keeps status accents while replacing paper surfaces and text contrast. */
+:root[data-theme=dark]{color-scheme:dark;color:#e0eae4;background:#111b17;--ink:#e3efe8;--muted:#a2b5a8;--line:#34483b;--paper:#1b2b22;--green:#24916e;--deep:#d8f2e2}
+[data-theme=dark] body,[data-theme=dark] .workspace,[data-theme=dark] .main-content{background:#111b17;color:#dfebe3}
+[data-theme=dark] .sidebar,[data-theme=dark] .topbar,[data-theme=dark] .card,[data-theme=dark] .stat,[data-theme=dark] .modal,[data-theme=dark] .product-tile,[data-theme=dark] .search,[data-theme=dark] .store-switch,[data-theme=dark] .btn.secondary,[data-theme=dark] .cart-customer select,[data-theme=dark] input,[data-theme=dark] select,[data-theme=dark] textarea{background:#1b2b22;color:#dfebe3;border-color:#34483b}
+[data-theme=dark] h1,[data-theme=dark] h2,[data-theme=dark] h3,[data-theme=dark] strong,[data-theme=dark] .brand,[data-theme=dark] .tile-detail b{color:#e6f4eb}
+[data-theme=dark] .hint,[data-theme=dark] small,[data-theme=dark] .muted,[data-theme=dark] .body-copy{color:#adc0b3}
+[data-theme=dark] .notice,[data-theme=dark] .help-note,[data-theme=dark] .welcome-banner,[data-theme=dark] .badge,[data-theme=dark] .cart-customer,[data-theme=dark] .avatar{background:#243e2c;color:#d1e6d8}
+[data-theme=dark] th,[data-theme=dark] .tile-art,[data-theme=dark] .product-avatar,[data-theme=dark] .mini-icon{background:#26372c;color:#bfd8c6}
+[data-theme=dark] td,[data-theme=dark] .list-row,[data-theme=dark] .card>header,[data-theme=dark] .cart-heading,[data-theme=dark] .cart-totals{border-color:#34483b}
+[data-theme=dark] .receipt{background:white;color:#24302e}[data-theme=dark] .receipt h2,[data-theme=dark] .receipt strong{color:#24302e}
