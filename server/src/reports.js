@@ -81,7 +81,7 @@ async function dailySales(db, { from: fromInput, to: toInput, limit = 60 } = {})
   const args = [];
   if (from) { where.push('date(created_at) >= date(?)'); args.push(from); }
   if (to) { where.push('date(created_at) <= date(?)'); args.push(to); }
-  return db.prepare(`SELECT date(created_at) day, COUNT(*) orders, COALESCE(SUM(total_cents),0) revenue
+  return db.prepare(`SELECT date(created_at) day, COUNT(*) orders, COALESCE(SUM(total_cents),0) revenue, COALESCE(SUM(discount_cents),0) discounts
     FROM sales ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     GROUP BY date(created_at) ORDER BY day DESC LIMIT ${Number(limit) || 60}`).all(...args);
 }
