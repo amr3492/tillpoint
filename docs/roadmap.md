@@ -79,3 +79,6 @@ The connector contract above remains planned. Internal CRM functionality is now 
 - Integer loyalty earning and cumulative partial-return reversal for points recorded on new sales. Historical balances are not guessed. Redemption is disabled because no value or policy is configured.
 - Stored-cost valuation, last recorded receipt/sale dates, 30-day demand and 14-day reorder suggestions. Receipt recency is not FIFO lot aging; baseline stock age is explicitly unknown.
 - Device-local dark mode in Settings, installation guidance and the existing PWA shell. Browser install support varies. Service worker excludes APIs and public receipt pages from caching.
+
+### Invoice-driven CRM
+New checkout invoices match a normalized Egyptian phone to one contact or create a neutral Customer + last-four-digits contact. An explicitly selected customer links without a phone. Anonymous walk-ins stay anonymous. Conflicting numbers are refused for review, not silently merged. Purchases, totals and timeline read the linked sales directly; loyalty applies once per invoice. External connectors remain disconnected.
