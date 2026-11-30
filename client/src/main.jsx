@@ -700,18 +700,46 @@ function Reports() {
               height: `${Math.max(3, d.revenue / max * 190)}px`
             }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><SoldVsStock /><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
 }
+/**
+ * Team: the administrator's account desk. Add a cashier (typed or generated password, shown once),
+ * rename, disable or enable, reset a password, delete accounts that never traded, and read the audit trail.
+ * The server enforces every rule; this screen only asks and reports.
+ */
 function Team() {
-  const {
-    notify
-  } = useApp();
+  const { notify } = useApp();
   const [rows, reload, error] = useLoad(() => api('/users'));
+  const [events, reloadEvents] = useLoad(() => api('/team/events'));
   const [add, setAdd] = useState(false);
-  return <><Header title={tr("Team")} description={tr("The right people. The right level of access.")}><Button onClick={() => setAdd(true)}><Plus size={17} />{tr("Add team member")}</Button></Header><LoadError error={error} /><div className="team-grid">{rows?.map(u => <Card key={u.id} title={u.name} subtitle={`@${u.username}`} action={<span className="avatar">{u.name[0]}</span>}><Badge tone={u.role === 'admin' ? '' : 'neutral'}><ShieldCheck size={13} />{u.role === 'admin' ? 'Administrator' : 'Cashier'}</Badge><p className="hint">{u.role === 'admin' ? 'Manages products, team, settings, and store reports.' : 'Runs the register, serves customers, and manages shifts.'}</p></Card>)}</div><div className="notice"><ShieldCheck size={18} />{tr("Accounts are individual. Never share passwords between team members.")}</div>{add && <Modal title={tr("Add team member")} onClose={() => setAdd(false)}><Form onSubmit={async body => {
-        await api('/users', 'POST', body);
-        setAdd(false);
-        reload();
-        notify('Team member added');
-      }}><Field label={tr("Name")} name="name" required /><Field label={tr("Username")} name="username" required /><Field label={tr("Temporary password")} name="password" type="password" minLength="10" required autoComplete="new-password" /><Field label={tr("Role")}><select name="role"><option value="cashier">{tr("Cashier")}</option><option value="admin">{tr("Administrator")}</option></select></Field><p className="hint">{tr("Give credentials to the team member through your own secure channel. Password reset is not available in this release.")}</p></Form></Modal>}</>;
+  // A generated password is held here only until the administrator closes the dialog.
+  const [secret, setSecret] = useState(null);
+  const act = async (fn, message) => {
+    try { const result = await fn(); reload(); reloadEvents(); if (message) notify(message); return result; }
+    catch (e) { notify(e.message, 'error'); }
+  };
+  const reset = async u => {
+    if (!window.confirm(`Reset the password for @${u.username}? Their current password stops working at once.`)) return;
+    const result = await act(() => api(`/users/${u.id}/reset-password`, 'POST', {}));
+    if (result) setSecret({ title: `New password for @${u.username}`, username: u.username, password: result.password });
+  };
+  return <><Header title={tr("Team")} description={tr("The right people. The right level of access.")}><Button onClick={() => setAdd(true)}><Plus size={17} />{tr("Add team member")}</Button></Header><LoadError error={error} />
+    <div className="team-grid">{rows?.map(u => <Card key={u.id} title={u.name} subtitle={`@${u.username}`} action={<span className="avatar">{u.name[0]}</span>}>
+      <Badge tone={u.role === 'admin' ? '' : 'neutral'}><ShieldCheck size={13} />{u.role === 'admin' ? 'Administrator' : 'Cashier'}</Badge> {u.active === 0 && <Badge tone="amber">Disabled</Badge>}
+      <p className="hint">{u.role === 'admin' ? 'Manages products, team, settings, and store reports.' : 'Runs the register, serves customers, and manages shifts.'}</p>
+      <div className="row-actions">
+        <Button variant="secondary" onClick={() => act(() => api(`/users/${u.id}`, 'PATCH', { active: u.active === 0 }), u.active === 0 ? 'Account enabled' : 'Account disabled')}>{u.active === 0 ? 'Enable' : 'Disable'}</Button>
+        <Button variant="secondary" onClick={() => reset(u)}>Reset password</Button>
+        <Button variant="ghost" onClick={() => { if (window.confirm(`Delete @${u.username}? Only accounts with no sales or shifts can be deleted.`)) act(() => api(`/users/${u.id}`, 'DELETE'), 'Account deleted'); }}><Trash2 size={15} />Delete</Button>
+      </div></Card>)}</div>
+    <Card title="Account history" subtitle="Who added, changed, disabled or removed an account">{events?.length ? <div className="table-wrap"><table><thead><tr><th>When (UTC)</th><th>By</th><th>Action</th><th>Detail</th></tr></thead><tbody>{events.map(e => <tr key={e.id}><td>{e.created_at}</td><td>{e.actor || 'System'}</td><td>{e.action.replace('_', ' ')}</td><td>{e.detail}</td></tr>)}</tbody></table></div> : <p className="hint">No account changes yet.</p>}</Card>
+    <div className="notice"><ShieldCheck size={18} />{tr("Accounts are individual. Never share passwords between team members.")}</div>
+    {add && <Modal title={tr("Add team member")} onClose={() => setAdd(false)}><Form onSubmit={async body => {
+      if (!body.password) delete body.password;
+      const result = await api('/users', 'POST', body);
+      setAdd(false); reload(); reloadEvents();
+      if (result.generated) setSecret({ title: `Account created for @${result.username}`, username: result.username, password: result.password });
+      else notify('Team member added');
+    }}><Field label={tr("Name")} name="name" required /><Field label={tr("Username")} name="username" required /><Field label="Password (leave empty to generate one)" name="password" type="password" minLength="10" autoComplete="new-password" /><Field label={tr("Role")}><select name="role"><option value="cashier">{tr("Cashier")}</option><option value="admin">{tr("Administrator")}</option></select></Field><p className="hint">A generated password is shown once. Hand it over in person or through your own secure channel.</p></Form></Modal>}
+    {secret && <Modal title={secret.title} onClose={() => setSecret(null)}><p className="body-copy">Username <strong>{secret.username}</strong></p><p className="body-copy">Password <strong style={{ fontFamily: 'monospace', userSelect: 'all' }}>{secret.password}</strong></p><p className="hint">This is the only time the password is shown. It is not stored in readable form.</p><Button className="full" onClick={() => setSecret(null)}>I have copied it</Button></Modal>}</>;
 }
 function SettingsPage() {
   const {
