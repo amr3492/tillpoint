@@ -251,3 +251,28 @@ test('selective cleanup restores only selected stock, blocks changed snapshots a
   assert.equal((await app.call('/api/admin/cleanup/commit','POST',{...selection,reason:'Again',confirm:'REMOVE SELECTED RECORDS',fingerprint:preview.fingerprint},app.admin)).status,409);
  }finally{await app.close();}
 });
+
+test('invoice phones build CRM contacts once, preserve anonymous sales and reject mismatched contact identity',async()=>{
+ const app=await boot();
+ try{
+  await app.call('/api/products','POST',{sku:'CRM-AUTO',name:'Invoice item',price_cents:10000,stock:20},app.admin);
+  await app.call('/api/shifts/open','POST',{opening_cash_cents:0},app.cashier);
+  const payload={items:[{product_id:1,qty:1}],payments:[{method:'cash',amount_cents:10000}],phone:'01012345678',client_id:'crm-auto-1'};
+  const first=(await app.call('/api/sales','POST',payload,app.cashier));
+  assert.equal(first.status,201);assert.ok(first.body.customer_id);
+  assert.equal((await app.call('/api/sales','POST',payload,app.cashier)).body.duplicate,true);
+  const second=(await app.call('/api/sales','POST',{...payload,client_id:'crm-auto-2',phone:'+20 1012345678'},app.cashier));
+  assert.equal(second.body.customer_id,first.body.customer_id);
+  const contacts=(await app.call('/api/crm/contacts','GET',undefined,app.admin)).body;
+  assert.equal(contacts.length,1);assert.equal(contacts[0].purchases,2);assert.equal(contacts[0].lifetime_cents,20000);
+  assert.equal(contacts[0].phone,'+201012345678');assert.equal(contacts[0].points,2);
+  const anonymous=(await app.call('/api/sales','POST',{...payload,phone:'',client_id:'crm-anon'},app.cashier)).body;
+  assert.equal(anonymous.customer_id,null);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM customers').get()).n,1);
+  const bad=await app.call('/api/sales','POST',{...payload,client_id:'conflict',phone:'01112345678',customer_id:first.body.customer_id},app.cashier);
+  assert.equal(bad.status,409);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM sales').get()).n,3);
+  const selected=await app.call('/api/sales','POST',{...payload,client_id:'selected',phone:'',customer_id:first.body.customer_id},app.cashier);
+  assert.equal(selected.body.customer_id,first.body.customer_id);
+ }finally{await app.close();}
+});
