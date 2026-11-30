@@ -1,6 +1,6 @@
 import React, { useState, useEffect, createContext, useContext } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Routes, Route, NavLink, useLocation, Link } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate, Link } from 'react-router-dom';
 import { LayoutDashboard, ScanLine, Package, Boxes, Users, ReceiptText, PauseCircle, Wallet, BarChart3, Settings, ShieldCheck, Plus, Search, ArrowUpRight, ArrowDownRight, ChevronRight, Check, Trash2, Printer, RefreshCw, LogOut, Globe, Menu, X, Wifi, WifiOff, ShoppingBag, Sparkles, Download, Upload, Tag, Store, ChevronDown, ArrowRight, Minus, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api, currentSession, setSession, cache, cached, queued, enqueue, removeQueued, clearDevice, download } from './api';
 import './styles.css';
@@ -647,6 +647,8 @@ function Shell() {
   const [menu, setMenu] = useState(false),
     [offline, setOffline] = useState(false);
   const route = useLocation();
+  const navigate = useNavigate();
+  useEffect(()=>{if(user.role!=='admin'&&!['/','/register','/held','/shifts'].includes(route.pathname))navigate('/register',{replace:true})},[user.role,route.pathname]);
   useEffect(() => {
     setMenu(false);
     window.scrollTo(0, 0);
