@@ -22,3 +22,23 @@ export function download(name,data,type='application/json'){
   const url=URL.createObjectURL(new Blob([typeof data==='string' ? data : JSON.stringify(data,null,2)],{type}));
   const anchor=document.createElement('a');anchor.href=url;anchor.download=name;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+
+/**
+ * Download a file the server generated (the Excel report exports) with the session token
+ * attached, keeping the filename the server chose so the download matches its report.
+ */
+export async function apiDownload(path,fallbackName='tillpoint-export.xlsx'){
+  const response=await fetch(`/api${path}`,{headers:session ? {authorization:`Bearer ${session.token}`} : {}});
+  if (!response.ok){
+    let message=`Download failed (${response.status})`;
+    try{message=(await response.json()).error || message;}catch{}
+    throw new Error(message);
+  }
+  const blob=await response.blob();
+  const disposition=response.headers.get('content-disposition') || '';
+  const match=disposition.match(/filename="?([^";]+)"?/);
+  const url=URL.createObjectURL(blob);
+  const anchor=document.createElement('a');
+  anchor.href=url;anchor.download=match ? match[1] : fallbackName;anchor.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
