@@ -277,6 +277,109 @@ function createApp(db, {
     });
   }));
 
+  /* ---------- admin shift control ---------- */
+  /** Cash totals for one shift, shared by the admin list, the close action and adjustments. */
+  const shiftTotals = async id => {
+    const cashSales = (await db.prepare("SELECT COALESCE(SUM(p.amount_cents),0) v FROM payments p JOIN sales s ON s.id=p.sale_id WHERE s.shift_id=? AND p.method='cash'").get(id)).v;
+    const cashReturns = (await db.prepare('SELECT COALESCE(SUM(cash_refund_cents),0) v FROM returns WHERE shift_id=?').get(id)).v;
+    return { cash_sales: cashSales, cash_returns: cashReturns };
+  };
+  /** Every admin change to a shift is written down with the reason, so the drawer history can be explained later. */
+  const auditShift = async (shiftId, actorId, action, detail) => await db.prepare('INSERT INTO shift_events (shift_id,actor_id,action,detail) VALUES (?,?,?,?)').run(shiftId, actorId, action, String(detail || ''));
+  // GET /api/admin/shifts?from=YYYY-MM-DD&to=YYYY-MM-DD&user_id=  — all shifts with times, duration and cash reconciliation.
+  app.get('/api/admin/shifts', requireRole('admin'), wrap(async (req, res) => {
+    const day = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+    const from = day(req.query.from), to = day(req.query.to), userId = req.query.user_id ? int(req.query.user_id) : null;
+    const where = [], args = [];
+    if (from) { where.push('date(s.opened_at) >= date(?)'); args.push(from); }
+    if (to) { where.push('date(s.opened_at) <= date(?)'); args.push(to); }
+    if (userId && !Number.isNaN(userId)) { where.push('s.user_id = ?'); args.push(userId); }
+    const rows = await db.prepare(`SELECT s.*, u.name cashier FROM shifts s JOIN users u ON u.id=s.user_id ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.id DESC LIMIT 200`).all(...args);
+    const shifts = [];
+    for (const row of rows) {
+      const totals = await shiftTotals(row.id);
+      const expected = row.expected_cash_cents ?? (row.opening_cash_cents + totals.cash_sales - totals.cash_returns);
+      const minutes = row.closed_at ? Math.max(0, Math.round((Date.parse(row.closed_at.replace(' ', 'T') + 'Z') - Date.parse(row.opened_at.replace(' ', 'T') + 'Z')) / 60000)) : null;
+      shifts.push({ ...row, ...totals, expected_cash_cents: expected, variance_cents: row.counted_cash_cents === null ? null : row.counted_cash_cents - expected, duration_minutes: minutes });
+    }
+    res.json({ shifts, cashiers: await db.prepare('SELECT id,name,role FROM users ORDER BY name').all() });
+  }));
+  // Admin can start a shift for a team member (for example when the cashier is already at the counter).
+  app.post('/api/admin/shifts/open', requireRole('admin'), wrap(async (req, res) => {
+    const userId = int(req.body?.user_id), cash = int(req.body?.opening_cash_cents);
+    if (Number.isNaN(userId) || Number.isNaN(cash) || cash < 0) return bad(res, 'user_id and opening_cash_cents required');
+    if (!(await db.prepare('SELECT id FROM users WHERE id=?').get(userId))) return bad(res, 'Team member not found', 404);
+    if (await openShift(userId)) return bad(res, 'That team member already has an open shift', 409);
+    const r = await db.prepare('INSERT INTO shifts (user_id,opening_cash_cents) VALUES (?,?)').run(userId, cash);
+    const id = Number(r.lastInsertRowid);
+    await auditShift(id, req.user.id, 'opened', `Opening cash ${cash}`);
+    res.status(201).json({ id });
+  }));
+  // Force-close an open shift the cashier forgot, with a reason that stays in the audit trail.
+  app.post('/api/admin/shifts/:id/force-close', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id), reason = String(req.body?.reason || '').trim(), counted = int(req.body?.counted_cash_cents);
+    if (!Number.isInteger(id)) return bad(res, 'Shift not found', 404);
+    if (!reason) return bad(res, 'A reason is required');
+    const sh = await db.prepare('SELECT * FROM shifts WHERE id=?').get(id);
+    if (!sh) return bad(res, 'Shift not found', 404);
+    if (sh.closed_at) return bad(res, 'Shift is already closed', 409);
+    const totals = await shiftTotals(id);
+    const expected = sh.opening_cash_cents + totals.cash_sales - totals.cash_returns;
+    const finalCount = Number.isNaN(counted) ? expected : counted;
+    await db.prepare('UPDATE shifts SET closed_at=CURRENT_TIMESTAMP, counted_cash_cents=?, expected_cash_cents=? WHERE id=?').run(finalCount, expected, id);
+    await auditShift(id, req.user.id, 'force_closed', reason);
+    res.json({ expected_cash_cents: expected, counted_cash_cents: finalCount, variance_cents: finalCount - expected });
+  }));
+  // Reopen a shift that was closed too early. The cashier must not already have another open shift.
+  app.post('/api/admin/shifts/:id/reopen', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id), reason = String(req.body?.reason || '').trim();
+    if (!Number.isInteger(id)) return bad(res, 'Shift not found', 404);
+    if (!reason) return bad(res, 'A reason is required');
+    const sh = await db.prepare('SELECT * FROM shifts WHERE id=?').get(id);
+    if (!sh) return bad(res, 'Shift not found', 404);
+    if (!sh.closed_at) return bad(res, 'Shift is already open', 409);
+    if (await openShift(sh.user_id)) return bad(res, 'That cashier already has another open shift', 409);
+    await db.prepare('UPDATE shifts SET closed_at=NULL, counted_cash_cents=NULL, expected_cash_cents=NULL WHERE id=?').run(id);
+    await auditShift(id, req.user.id, 'reopened', reason);
+    res.json({ ok: true });
+  }));
+  // Correct a mistaken opening or counted amount without deleting the shift or its sales.
+  app.post('/api/admin/shifts/:id/adjust', requireRole('admin'), wrap(async (req, res) => {
+    const id = Number(req.params.id), reason = String(req.body?.reason || '').trim();
+    if (!Number.isInteger(id)) return bad(res, 'Shift not found', 404);
+    if (!reason) return bad(res, 'A reason is required');
+    const sh = await db.prepare('SELECT * FROM shifts WHERE id=?').get(id);
+    if (!sh) return bad(res, 'Shift not found', 404);
+    const opening = req.body?.opening_cash_cents === undefined || req.body.opening_cash_cents === '' ? null : int(req.body.opening_cash_cents);
+    const counted = req.body?.counted_cash_cents === undefined || req.body.counted_cash_cents === '' ? null : int(req.body.counted_cash_cents);
+    if (opening === null && counted === null) return bad(res, 'Nothing to adjust');
+    if (opening !== null && (Number.isNaN(opening) || opening < 0)) return bad(res, 'opening_cash_cents must be 0 or more');
+    if (counted !== null && (Number.isNaN(counted) || counted < 0)) return bad(res, 'counted_cash_cents must be 0 or more');
+    const nextOpening = opening === null ? sh.opening_cash_cents : opening;
+    const nextCounted = counted === null ? sh.counted_cash_cents : counted;
+    const totals = await shiftTotals(id);
+    const expected = nextOpening + totals.cash_sales - totals.cash_returns;
+    await db.prepare('UPDATE shifts SET opening_cash_cents=?, counted_cash_cents=?, expected_cash_cents=? WHERE id=?').run(nextOpening, nextCounted, sh.closed_at ? expected : null, id);
+    await auditShift(id, req.user.id, 'adjusted', reason);
+    res.json({ opening_cash_cents: nextOpening, counted_cash_cents: nextCounted, expected_cash_cents: sh.closed_at ? expected : null });
+  }));
+  // The audit trail for one shift, newest last.
+  app.get('/api/admin/shifts/:id/events', requireRole('admin'), wrap(async (req, res) => res.json(await db.prepare('SELECT e.id,e.action,e.detail,e.created_at,u.name actor FROM shift_events e JOIN users u ON u.id=e.actor_id WHERE e.shift_id=? ORDER BY e.id').all(Number(req.params.id)))));
+
+  /**
+   * POST /api/admin/reset-transactions — clears sales, returns, held bills and shifts before the store goes into real use.
+   * Products, customers, users and settings are kept. The caller must type the confirm phrase, and the store is not touched otherwise.
+   */
+  app.post('/api/admin/reset-transactions', requireRole('admin'), wrap(async (req, res) => {
+    if (String(req.body?.confirm || '') !== 'DELETE TRANSACTIONS') return bad(res, 'Type DELETE TRANSACTIONS to confirm');
+    const counts = {};
+    for (const table of ['payments', 'sale_items', 'returns', 'sales', 'held_bills', 'shift_events', 'shifts']) {
+      counts[table] = (await db.prepare(`SELECT COUNT(*) c FROM ${table}`).get()).c;
+      await db.prepare(`DELETE FROM ${table}`).run();
+    }
+    res.json({ deleted: counts });
+  }));
+
   /* ---------- sales ---------- */
   /**
    * POST /api/sales  body: { client_id, items:[{product_id,qty}], customer_id?, coupon?, payments:[{method,amount_cents}] }
