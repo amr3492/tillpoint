@@ -44,6 +44,10 @@ async function openDb(file) {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, percent INTEGER NOT NULL CHECK (percent BETWEEN 1 AND 100), active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    -- Audit trail for every administrative change to a shift, so drawer history stays explainable.
+    CREATE TABLE IF NOT EXISTS shift_events (
+      id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id), actor_id INTEGER NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
   `);
   const context = new AsyncLocalStorage();
   let tail = Promise.resolve();
