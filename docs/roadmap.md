@@ -61,3 +61,9 @@ This section is a plan. No CRM code exists in this repository.
 - Internal supplier records and purchase drafts. Drafts do not contact suppliers or spend money.
 - Partial and full goods receipts, over-receipt checks and dated receiving records. Unit cost follows the latest receipt, not FIFO or weighted-average accounting.
 - Stock movement ledger begins with an activation baseline. Database triggers record later stock changes; sale, return, receipt and adjustment routes add provenance. Earlier history is not reconstructed.
+
+## Delivered: fulfilment and scanner input
+- Paid-sale fulfilment board: new, preparing, ready, collected, cancelled, with guarded transitions and a reason/audit trail.
+- Immediate collection is the default; later-collection orders start as new. Historical sales remain collected.
+- Fulfilment cancellation does not refund or restock. Staff must record the actual return separately.
+- Barcode/SKU exact-match scanner input supports Enter to add one unit and F2 to focus. Unknown codes do not add a product; stock limits still apply. No global Enter-to-pay shortcut.
