@@ -14,6 +14,7 @@ const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
 const { soldVsStock } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
+const { invoiceDiscount } = require('./discounts');
 const { PaymentAdapter } = require('./payments');
 const bad = (res, msg, code = 400) => res.status(code).json({
   error: msg
@@ -133,7 +134,7 @@ function createApp(db, {
   app.get('/api/receipt/:token', wrap(async (req, res) => {
     const token = String(req.params.token || '');
     if (!/^[A-Za-z0-9_-]{10,40}$/.test(token)) return bad(res, 'Receipt not found', 404);
-    const sale = await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,tax_cents,phone FROM sales WHERE receipt_token=?').get(token);
+    const sale = await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,discount_type,discount_value,discount_reason,tax_cents,phone FROM sales WHERE receipt_token=?').get(token);
     if (!sale) return bad(res, 'Receipt not found', 404);
     const items = await db.prepare('SELECT name,qty,unit_price_cents FROM sale_items WHERE sale_id=?').all(sale.id);
     // The token link needs no login, so the customer's full number never leaves the server here.
@@ -145,7 +146,7 @@ function createApp(db, {
   app.get('/r/:token', wrap(async (req, res) => {
     const token = String(req.params.token || '');
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const sale = /^[A-Za-z0-9_-]{10,40}$/.test(token) ? await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,tax_cents,phone FROM sales WHERE receipt_token=?').get(token) : null;
+    const sale = /^[A-Za-z0-9_-]{10,40}$/.test(token) ? await db.prepare('SELECT id,created_at,total_cents,subtotal_cents,discount_cents,discount_type,discount_value,discount_reason,tax_cents,phone FROM sales WHERE receipt_token=?').get(token) : null;
     if (!sale) return res.status(404).type('html').send('<!doctype html><title>Receipt</title><p style="font-family:system-ui;padding:2rem">This receipt link is not valid.</p>');
     const items = await db.prepare('SELECT name,qty,unit_price_cents FROM sale_items WHERE sale_id=?').all(sale.id);
     const money = cents => ((cents || 0) / 100).toFixed(2);
@@ -156,6 +157,7 @@ function createApp(db, {
 <h1 style="font-size:1.1rem;margin:0 0 .25rem">${esc((await setting('store_name')) || 'Store')}</h1>
 <p style="color:#666;margin:0 0 1rem;font-size:.85rem">Receipt #${String(sale.id).padStart(4, '0')} · ${esc(sale.created_at)}</p>
 <table style="width:100%;border-collapse:collapse;font-size:.9rem"><tbody>${rows}</tbody></table>
+${sale.discount_cents ? `<p>Discount: ${money(sale.discount_cents)} ${esc(sale.discount_type === 'percent' ? `(${sale.discount_value}%)` : '')} · ${esc(sale.discount_reason || sale.coupon || 'Coupon')}</p>` : ''}
 <p style="display:flex;justify-content:space-between;font-weight:600;border-top:1px solid #eee;padding-top:.75rem;margin-top:.75rem"><span>Total</span><span>${money(sale.total_cents)} ${esc((await setting('currency')) || 'EGP')}</span></p>
 ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 0">Customer: ${esc(maskPhone(sale.phone))}</p>` : ''}
 <p style="color:#999;font-size:.75rem;margin-top:1rem">Thank you for shopping with us. Card and wallet entries in this store are sandbox records, not real charges.</p>
@@ -179,8 +181,9 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
   app.get('/api/settings', wrap(async (req, res) => res.json(Object.fromEntries((await db.prepare('SELECT key,value FROM settings').all()).map(r => [r.key, r.value])))));
   app.put('/api/settings', requireRole('admin'), wrap(async (req, res) => {
     for (const [k, v] of Object.entries(req.body || {})) {
-      if (!['store_name', 'tax_percent', 'currency', 'points_per_100'].includes(k)) continue;
-      if (['tax_percent','points_per_100'].includes(k) && (!Number.isFinite(Number(v)) || Number(v)<0 || Number(v)>100)) return bad(res,'Rate must be between 0 and 100');
+      if (!['store_name', 'tax_percent', 'currency', 'points_per_100', 'cashier_discount_max_amount', 'cashier_discount_max_percent'].includes(k)) continue;
+      if (['tax_percent','points_per_100','cashier_discount_max_percent'].includes(k) && (!Number.isFinite(Number(v)) || Number(v)<0 || Number(v)>100)) return bad(res,'Rate must be between 0 and 100');
+      if (k==='cashier_discount_max_amount' && (!Number.isFinite(Number(v)) || Number(v)<0 || Number(v)>1000000)) return bad(res,'Discount amount limit must be between 0 and 1000000');
       if (k==='currency' && !/^[A-Z]{3}$/.test(String(v))) return bad(res,'Use a three-letter currency code');
       await db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v));
     }
@@ -188,6 +191,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       ok: true
     });
   }));
+  app.get('/api/reports/discounts', requireRole('admin'), wrap(async (req,res)=>res.json(await db.prepare('SELECT s.id,s.created_at,s.discount_cents,s.discount_type,s.discount_value,s.discount_reason,s.coupon,u.name approver FROM sales s LEFT JOIN users u ON u.id=s.discount_approved_by WHERE s.discount_cents>0 ORDER BY s.id DESC LIMIT 100').all())));
   app.get('/api/categories', wrap(async (req, res) => res.json(await db.prepare('SELECT * FROM categories ORDER BY name').all())));
   app.post('/api/categories', requireRole('admin'), wrap(async (req, res) => {
     const {
@@ -449,7 +453,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
    * Recalculates everything from the database, checks stock and that payments cover the total
    * (cash may overpay: change is returned), then writes sale + items + payments and decrements stock.
    */
-  app.post('/api/sales', wrap(async (req, res) => {
+  app.post('/api/sales', rateLimit({windowMs:60000,limit:60,standardHeaders:true,legacyHeaders:false}), wrap(async (req, res) => {
     const b = req.body || {};
     if (!Array.isArray(b.items) || !b.items.length) return bad(res, 'Cart is empty');
     if (b.client_id) {
@@ -486,6 +490,21 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       coupon = c.code;
       discount = Math.round(subtotal * c.percent / 100);
     }
+    let manual;
+    try { manual = invoiceDiscount(subtotal,b.discount,coupon); } catch(e) { return bad(res,e.message); }
+    let approvedBy = null;
+    if (manual.cents) {
+      const maxAmount = Math.round(Number((await setting('cashier_discount_max_amount')) || 0)*100);
+      const maxPercent = Number((await setting('cashier_discount_max_percent')) || 0);
+      if (req.user.role === 'cashier' && (manual.cents > maxAmount || manual.cents*100 > subtotal*maxPercent)) {
+        // An administrator approves this checkout in person with their own login. Never save the password.
+        const approval = b.discount_approval || {};
+        const admin = await db.prepare("SELECT * FROM users WHERE username=? AND role='admin' AND active=1").get(String(approval.username || ''));
+        if (!admin || !await bcrypt.compare(String(approval.password || ''),admin.password_hash)) return bad(res,'Administrator approval required: discount exceeds cashier limits',403);
+        approvedBy = admin.id;
+      }
+      discount = manual.cents;
+    }
     const taxable = subtotal - discount;
     const tax = Math.round(taxable * Number((await setting('tax_percent')) || 0) / 100);
     const total = taxable + tax;
@@ -501,7 +520,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     if (phone === undefined) return bad(res, 'Enter an Egyptian mobile number like 01012345678');
     const receiptToken = newReceiptToken();
     const sale = await tx(async () => {
-      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon, phone, receiptToken);
+      const r = await db.prepare('INSERT INTO sales (client_id,shift_id,user_id,customer_id,subtotal_cents,discount_cents,tax_cents,total_cents,coupon,phone,receipt_token,discount_type,discount_value,discount_reason,discount_approved_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(b.client_id ? String(b.client_id) : null, shift.id, req.user.id, b.customer_id || null, subtotal, discount, tax, total, coupon, phone, receiptToken, manual.type, manual.value, manual.reason, approvedBy);
       const id = Number(r.lastInsertRowid);
       for (const l of lines) {
         await db.prepare('INSERT INTO sale_items (sale_id,product_id,name,qty,unit_price_cents) VALUES (?,?,?,?,?)').run(id, l.p.id, l.p.name, l.qty, l.p.price_cents);
@@ -534,7 +553,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       change_cents: change,
       phone,
       receipt_token: receiptToken,
-      receipt_url: `/receipt/${receiptToken}`
+      receipt_url: `/r/${receiptToken}`
     });
   }));
   app.get('/api/sales', wrap(async (req, res) => {
