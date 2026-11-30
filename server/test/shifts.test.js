@@ -91,3 +91,53 @@ test('reset-transactions clears sales and shifts but keeps accounts, products an
     assert.equal((await app.call('/api/users','GET',undefined,app.admin)).body.length,2);
   } finally { await app.close(); }
 });
+
+test('checkout stores a normalised phone and publishes a tokenised receipt without login',async()=>{
+  const app=await boot();
+  try{
+    await app.call('/api/products','POST',{sku:'SYN-R1',name:'Receipt item',price_cents:2500,stock:5},app.admin);
+    await app.call('/api/shifts/open','POST',{opening_cash_cents:0},app.cashier);
+    const sale=await app.call('/api/sales','POST',{items:[{product_id:1,qty:2}],payments:[{method:'cash',amount_cents:5000}],phone:'010 1234 5678'},app.cashier);
+    assert.equal(sale.status,201);
+    assert.equal(sale.body.phone,'+201012345678');
+    assert.ok(sale.body.receipt_token);
+    assert.equal(sale.body.receipt_url,`/receipt/${sale.body.receipt_token}`);
+    // A bad Egyptian mobile number is refused instead of being stored as typed.
+    const bad=await app.call('/api/sales','POST',{items:[{product_id:1,qty:1}],payments:[{method:'cash',amount_cents:2500}],phone:'12345'},app.cashier);
+    assert.equal(bad.status,400);
+    // The public receipt needs no token header and shows the store, the lines and the phone.
+    const receipt=await app.call(`/api/receipt/${sale.body.receipt_token}`,'GET');
+    assert.equal(receipt.status,200);
+    assert.equal(receipt.body.sale.total_cents,5000);
+    assert.equal(receipt.body.sale.phone,'+201012345678');
+    assert.equal(receipt.body.items.length,1);
+    assert.equal(receipt.body.store,'Synthetic store');
+    // An invented token reveals nothing.
+    assert.equal((await app.call('/api/receipt/notarealtoken123','GET')).status,404);
+  } finally { await app.close(); }
+});
+
+test('sold vs remaining report counts units, revenue, stock and cover per product',async()=>{
+  const app=await boot();
+  try{
+    await app.call('/api/products','POST',{sku:'RPT-1',name:'Report item',price_cents:1000,cost_cents:600,stock:10,low_stock_at:4},app.admin);
+    await app.call('/api/products','POST',{sku:'RPT-2',name:'Slow item',price_cents:2000,cost_cents:1500,stock:3,low_stock_at:5},app.admin);
+    await app.call('/api/shifts/open','POST',{opening_cash_cents:0},app.cashier);
+    await app.call('/api/sales','POST',{items:[{product_id:1,qty:4}],payments:[{method:'cash',amount_cents:4000}]},app.cashier);
+    const report=await app.call('/api/reports/sold-vs-stock','GET',undefined,app.admin);
+    assert.equal(report.status,200);
+    const sold=report.body.products.find(p=>p.sku==='RPT-1');
+    const slow=report.body.products.find(p=>p.sku==='RPT-2');
+    assert.equal(sold.sold,4);
+    assert.equal(sold.revenue,4000);
+    assert.equal(sold.stock,6);
+    assert.equal(sold.stock_value_cents,3600);
+    assert.ok(sold.days_of_cover>0);
+    assert.equal(slow.sold,0);
+    assert.equal(slow.days_of_cover,null);
+    assert.equal(slow.low,true);
+    assert.equal(report.body.totals.low,1);
+    assert.equal(report.body.totals.revenue,4000);
+    assert.equal((await app.call('/api/reports/sold-vs-stock','GET',undefined,app.cashier)).status,403);
+  } finally { await app.close(); }
+});
