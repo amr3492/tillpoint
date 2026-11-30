@@ -631,6 +631,50 @@ function Shifts() {
         notify(mode === 'open' ? 'Shift opened' : 'Shift closed');
       }}><Field label={mode === 'open' ? 'Opening cash amount' : 'Counted cash amount'} name="cash" type="number" min="0" step="0.01" required /><p className="hint">{tr("Enter currency units, not minor units. Count the physical cash in your drawer.")}</p></Form></Modal>}</>;
 }
+/**
+ * Sold vs remaining: what each product sold in a date range, what is left on the shelf,
+ * what that stock is worth at cost, and how many days of cover the recent sales velocity implies.
+ * The same figures are offered per category and as a CSV download.
+ */
+function SoldVsStock() {
+  const { money } = useApp();
+  const [range, setRange] = useState({ from: '', to: '' });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const query = new URLSearchParams(Object.entries(range).filter(([, value]) => value)).toString();
+  useEffect(() => {
+    let alive = true;
+    api(`/reports/sold-vs-stock?${query}`).then(result => alive && setData(result)).catch(e => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [query]);
+  const exportCsv = () => {
+    const safe = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const head = ['sku', 'name', 'category', 'sold_units', 'revenue_cents', 'stock_left', 'stock_value_cents', 'days_of_cover', 'low_stock'];
+    const lines = [head.join(',')].concat((data?.products || []).map(p => [p.sku, p.name, p.category || '', p.sold, p.revenue, p.stock, p.stock_value_cents, p.days_of_cover ?? '', p.low ? 'yes' : 'no'].map(safe).join(',')));
+    download(`tillpoint-sold-vs-stock-${data?.from || 'all'}-to-${data?.to || 'all'}.csv`, lines.join('\n'), 'text/csv');
+  };
+  return <Card title="Sold vs remaining" subtitle={`Units sold ${data ? `${data.from} to ${data.to}` : 'in the selected range'}, stock left, and days of cover`} action={<div className="row-actions"><input type="date" aria-label="From date" value={range.from} onChange={e => setRange({ ...range, from: e.target.value })} /><input type="date" aria-label="To date" value={range.to} onChange={e => setRange({ ...range, to: e.target.value })} /><Button variant="secondary" disabled={!data} onClick={exportCsv}><Download size={16} />Export CSV</Button></div>}>
+    <LoadError error={error} />
+    {data ? <>
+      <div className="catalog-summary"><div><Package /><strong>{data.totals.sold}</strong><span>Units sold</span></div><div><ReceiptText /><strong>{money(data.totals.revenue)}</strong><span>Revenue in range</span></div><div><Boxes /><strong>{data.totals.stock}</strong><span>Units remaining</span></div><div><Tag /><strong>{money(data.totals.stock_value_cents)}</strong><span>Stock value at cost</span></div><div><Badge tone="amber">{data.totals.low}</Badge><span>Low-stock items</span></div></div>
+      {data.products.length ? <div className="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>Sold</th><th>Revenue</th><th>Left</th><th>Value left</th><th>Days of cover</th><th /></tr></thead><tbody>
+        {data.products.map(p => <tr key={p.id}>
+          <td><strong>{p.name}</strong><small className="block muted">{p.sku}</small></td>
+          <td>{p.category || 'Uncategorised'}</td>
+          <td>{p.sold}</td>
+          <td>{money(p.revenue)}</td>
+          <td>{p.stock}</td>
+          <td>{money(p.stock_value_cents)}</td>
+          <td>{p.days_of_cover === null ? 'No sales yet' : `${p.days_of_cover} days`}</td>
+          <td>{p.low ? <Badge tone="amber">Reorder</Badge> : <Badge tone="neutral">OK</Badge>}</td>
+        </tr>)}
+      </tbody></table></div> : <Empty icon={Package} title="Nothing to compare yet" detail="Add products and record a sale to see sold against remaining." />}
+      {data.categories.length > 1 && <div className="table-wrap"><table><thead><tr><th>Category</th><th>Products</th><th>Sold</th><th>Revenue</th><th>Left</th><th>Value left</th></tr></thead><tbody>{data.categories.map(c => <tr key={c.category}><td><strong>{c.category}</strong></td><td>{c.products}</td><td>{c.sold}</td><td>{money(c.revenue)}</td><td>{c.stock}</td><td>{money(c.stock_value_cents)}</td></tr>)}</tbody></table></div>}
+      <p className="hint">Days of cover divides the stock left by the average daily units sold in the range. Stock value uses cost price, not retail price. Categories come from the product category, so products without one sit under Uncategorised.</p>
+    </> : <div className="skeleton" />}
+  </Card>;
+}
+
 function Reports() {
   const {
     money
@@ -642,7 +686,7 @@ function Reports() {
   const max = Math.max(1, ...(data?.daily.map(d => d.revenue) || []));
   return <><Header title={tr("Reports")} description={tr("The numbers you need. Without the noise.")}><Button variant="secondary" disabled={!data} onClick={() => download('tillpoint-report.json', data)}><Download size={16} />{tr("Export report")}</Button></Header><LoadError error={error} /><div className="dashboard-grid"><Card title={tr("Daily sales")} subtitle={tr("Last 30 trading days · gross sales before refunds")}>{data?.daily.length ? <div className="bar-chart">{data.daily.slice().reverse().map(d => <div className="bar-column" key={d.day} title={`${d.day}: ${money(d.revenue)}`}><span>{money(d.revenue)}</span><div style={{
               height: `${Math.max(3, d.revenue / max * 190)}px`
-            }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
+            }} /><small>{d.day.slice(5)}</small></div>)}</div> : <Empty icon={BarChart3} title={tr("Give your numbers a little time")} detail={tr("Daily sales will become a chart as you record transactions.")} />}</Card><Card title={tr("Payment mix")} subtitle={tr("Today’s recorded payments, before refunds")}>{data?.summary.byMethod.length ? <div className="payment-report">{data.summary.byMethod.map(p => <div key={p.method}><span className="mini-icon"><Wallet size={18} /></span><span>{p.method}{p.method !== 'cash' && <small className="block muted">{tr("Sandbox")}</small>}</span><strong>{money(p.amount_cents)}</strong></div>)}</div> : <Empty icon={Wallet} detail={tr("No payment entries for today.")} />}</Card></div><Card title={tr("Product performance")} subtitle={tr("All-time net units after returns")}>{data?.summary.top.length ? <div className="table-wrap"><table><thead><tr><th>{tr("Rank")}</th><th>{tr("Product")}</th><th>{tr("Net units sold")}</th></tr></thead><tbody>{data.summary.top.map((p, i) => <tr key={i}><td><span className="rank">{i + 1}</span></td><td><strong>{p.name}</strong></td><td>{p.qty}</td></tr>)}</tbody></table></div> : <Empty icon={Package} title={tr("Your bestsellers are still ahead")} detail={tr("Once sales begin, your top products will appear here.")} />}</Card><SoldVsStock /><p className="hint">{tr("Daily boundaries use UTC. Revenue includes tax and discounts, but does not deduct refunds or product costs. This is an operations report, not an accounting statement.")}</p></>;
 }
 function Team() {
   const {
