@@ -154,3 +154,67 @@ test('sold vs remaining report counts units, revenue, stock and cover per produc
     assert.equal((await app.call('/api/reports/sold-vs-stock','GET',undefined,app.cashier)).status,403);
   } finally { await app.close(); }
 });
+
+
+test('closed shift corrections preserve closure and sales, recalculate variance and keep before/after history', async () => {
+ const app = await boot();
+ try {
+  await app.call('/api/products','POST',{sku:'CLOSED-1',name:'Synthetic item',price_cents:1000,stock:10},app.admin);
+  const id = (await app.call('/api/admin/shifts/open','POST',{user_id:app.cashierId,opening_cash_cents:5000},app.admin)).body.id;
+  await app.call('/api/sales','POST',{items:[{product_id:1,qty:2}],payments:[{method:'cash',amount_cents:2000}]},app.cashier);
+  await app.call(`/api/admin/shifts/${id}/force-close`,'POST',{counted_cash_cents:6900,reason:'End of day'},app.admin);
+  const before = await app.db.prepare('SELECT * FROM shifts WHERE id=?').get(id);
+  const salesBefore = await app.db.prepare('SELECT * FROM sales WHERE shift_id=?').all(id);
+  const correction = {opening_cash_cents:6000,counted_cash_cents:7900,reason:'Correct opening float and physical count'};
+  assert.equal((await app.call(`/api/admin/shifts/${id}/adjust`,'POST',correction,app.cashier)).status,403);
+  assert.equal((await app.call(`/api/admin/shifts/${id}/adjust`,'POST',{...correction,reason:''},app.admin)).status,400);
+  assert.equal((await app.call(`/api/admin/shifts/${id}/adjust`,'POST',{...correction,counted_cash_cents:-1},app.admin)).status,400);
+  assert.equal((await app.call(`/api/admin/shifts/${id}/adjust`,'POST',correction,app.admin)).status,200);
+  const after = await app.db.prepare('SELECT * FROM shifts WHERE id=?').get(id);
+  assert.equal(after.closed_at,before.closed_at);
+  assert.equal(after.opened_at,before.opened_at);
+  assert.equal(after.expected_cash_cents,8000);
+  assert.equal(after.counted_cash_cents,7900);
+  assert.deepEqual(await app.db.prepare('SELECT * FROM sales WHERE shift_id=?').all(id),salesBefore);
+  const rows = (await app.call('/api/admin/shifts','GET',undefined,app.admin)).body.shifts;
+  assert.equal(rows.find(s=>s.id===id).variance_cents,-100);
+  const events=(await app.call(`/api/admin/shifts/${id}/events`,'GET',undefined,app.admin)).body;
+  const event=events.at(-1), detail=JSON.parse(event.detail);
+  assert.equal(event.actor,'Owner'); assert.ok(event.created_at);
+  assert.equal(detail.reason,correction.reason);
+  assert.equal(detail.before.opening_cash_cents,5000);
+  assert.equal(detail.before.counted_cash_cents,6900);
+  assert.equal(detail.after.opening_cash_cents,6000);
+  assert.equal(detail.after.counted_cash_cents,7900);
+  assert.equal(detail.before.closed_at,detail.after.closed_at);
+  // A second correction adds a record instead of overwriting the first correction.
+  await app.call(`/api/admin/shifts/${id}/adjust`,'POST',{counted_cash_cents:8000,reason:'Second count confirmed'},app.admin);
+  const updated=(await app.call(`/api/admin/shifts/${id}/events`,'GET',undefined,app.admin)).body;
+  assert.equal(updated.length,events.length+1);
+  assert.equal(updated[events.length-1].detail,event.detail);
+ } finally { await app.close(); }
+});
+
+
+test('daily product report uses Cairo day, actual sale prices and includes archived sold products', async()=>{
+ const app=await boot();
+ try{
+  const {dailyProducts,cairoMidnight}=require('../src/reports');
+  assert.equal(cairoMidnight('2026-11-30'),'2026-11-29 22:00:00');
+  assert.equal(cairoMidnight('2026-07-01'),'2026-06-30 21:00:00');
+  await app.call('/api/products','POST',{sku:'DAY-1',name:'Day item',price_cents:1000,stock:10},app.admin);
+  await app.call('/api/shifts/open','POST',{opening_cash_cents:0},app.cashier);
+  const sale=(await app.call('/api/sales','POST',{items:[{product_id:1,qty:2}],payments:[{method:'cash',amount_cents:2000}]},app.cashier)).body;
+  await app.db.prepare('UPDATE sales SET created_at=? WHERE id=?').run('2026-11-29 22:30:00',sale.id);
+  await app.db.prepare('UPDATE products SET price_cents=1500,active=0 WHERE id=1').run();
+  const report=await dailyProducts(app.db,'2026-11-30');
+  assert.equal(report.products.length,1);
+  assert.equal(report.products[0].unit_price_cents,1000);
+  assert.equal(report.products[0].stock,8);
+  assert.equal(report.products[0].sold,2);
+  assert.equal((await dailyProducts(app.db,'2026-11-29')).products.length,0);
+  assert.equal((await app.call('/api/reports/daily-products?day=2026-11-30','GET',undefined,app.cashier)).status,403);
+  const live=(await app.call('/api/reports/daily-products?day=2026-11-30','GET',undefined,app.admin)).body;
+  assert.equal(live.products[0].line_value_cents,2000);
+ }finally{await app.close();}
+});
