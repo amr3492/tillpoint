@@ -218,3 +218,36 @@ test('daily product report uses Cairo day, actual sale prices and includes archi
   assert.equal(live.products[0].line_value_cents,2000);
  }finally{await app.close();}
 });
+
+test('selective cleanup restores only selected stock, blocks changed snapshots and preserves unrelated records',async()=>{
+ const app=await boot();
+ try{
+  await app.call('/api/products','POST',{sku:'CLEAN-1',name:'Cleanup item',price_cents:1000,stock:10},app.admin);
+  await app.call('/api/shifts/open','POST',{opening_cash_cents:0},app.cashier);
+  await app.call('/api/sales','POST',{items:[{product_id:1,qty:2}],payments:[{method:'cash',amount_cents:2000}]},app.cashier);
+  await app.call('/api/shifts/close','POST',{counted_cash_cents:2000},app.cashier);
+  await app.call('/api/shifts/open','POST',{opening_cash_cents:500},app.cashier);
+  await app.call('/api/sales','POST',{items:[{product_id:1,qty:1}],payments:[{method:'cash',amount_cents:1000}]},app.cashier);
+  await app.call('/api/shifts/close','POST',{counted_cash_cents:1500},app.cashier);
+  const selection={sale_ids:[1],shift_ids:[1]};
+  assert.equal((await app.call('/api/admin/cleanup/preview','POST',selection,app.cashier)).status,403);
+  assert.equal((await app.call('/api/admin/cleanup/preview','POST',{sale_ids:[1],shift_ids:[2]},app.admin)).status,409);
+  const preview=(await app.call('/api/admin/cleanup/preview','POST',selection,app.admin)).body;
+  assert.equal(preview.units,2);assert.equal(preview.stock[0].stock,7);assert.equal(preview.stock[0].after,9);
+  assert.equal((await app.call('/api/admin/cleanup/commit','POST',{...selection,reason:'Approved cleanup',confirm:'REMOVE SELECTED RECORDS',fingerprint:'stale'},app.admin)).status,409);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM sales').get()).n,2);
+  const untouchedSale=await app.db.prepare('SELECT * FROM sales WHERE id=2').get();
+  const untouchedShift=await app.db.prepare('SELECT * FROM shifts WHERE id=2').get();
+  const settings=await app.db.prepare('SELECT * FROM settings ORDER BY key').all();
+  const result=await app.call('/api/admin/cleanup/commit','POST',{...selection,reason:'Approved cleanup',confirm:'REMOVE SELECTED RECORDS',fingerprint:preview.fingerprint},app.admin);
+  assert.equal(result.status,200);assert.equal(result.body.restored_units,2);
+  assert.equal((await app.db.prepare('SELECT stock FROM products WHERE id=1').get()).stock,9);
+  assert.deepEqual(await app.db.prepare('SELECT * FROM sales WHERE id=2').get(),untouchedSale);
+  assert.deepEqual(await app.db.prepare('SELECT * FROM shifts WHERE id=2').get(),untouchedShift);
+  assert.deepEqual(await app.db.prepare('SELECT * FROM settings ORDER BY key').all(),settings);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM users').get()).n,2);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM maintenance_events').get()).n,1);
+  assert.equal((await app.db.prepare('SELECT COUNT(*) n FROM sales').get()).n,1);
+  assert.equal((await app.call('/api/admin/cleanup/commit','POST',{...selection,reason:'Again',confirm:'REMOVE SELECTED RECORDS',fingerprint:preview.fingerprint},app.admin)).status,409);
+ }finally{await app.close();}
+});
