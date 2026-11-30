@@ -106,7 +106,7 @@ test('checkout stores a normalised phone and publishes a tokenised receipt witho
     assert.equal(sale.status,201);
     assert.equal(sale.body.phone,'+201012345678');
     assert.ok(sale.body.receipt_token);
-    assert.equal(sale.body.receipt_url,`/receipt/${sale.body.receipt_token}`);
+    assert.equal(sale.body.receipt_url,`/r/${sale.body.receipt_token}`);
     // A bad Egyptian mobile number is refused instead of being stored as typed.
     const bad=await app.call('/api/sales','POST',{items:[{product_id:1,qty:1}],payments:[{method:'cash',amount_cents:2500}],phone:'12345'},app.cashier);
     assert.equal(bad.status,400);
