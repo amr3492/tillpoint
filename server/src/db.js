@@ -58,6 +58,19 @@ async function openDb(file) {
   for (const statement of ['ALTER TABLE sales ADD COLUMN discount_type TEXT', 'ALTER TABLE sales ADD COLUMN discount_value REAL', 'ALTER TABLE sales ADD COLUMN discount_reason TEXT', 'ALTER TABLE sales ADD COLUMN discount_approved_by INTEGER', 'ALTER TABLE sales ADD COLUMN phone TEXT', 'ALTER TABLE sales ADD COLUMN receipt_token TEXT', 'ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1']) {
     try { await client.execute(statement); } catch { /* column already exists */ }
   }
+  // One baseline per existing product, then database triggers cover every stock write,
+  // including CSV imports, direct catalogue edits, sales and returns. Never invent prior movements.
+  await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS stock_events (id INTEGER PRIMARY KEY,product_id INTEGER NOT NULL,delta INTEGER NOT NULL,balance INTEGER NOT NULL,kind TEXT NOT NULL DEFAULT 'change',reason TEXT NOT NULL DEFAULT '',actor_id INTEGER,reference TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    INSERT INTO stock_events(product_id,delta,balance,kind,reason) SELECT id,stock,stock,'baseline','Stock at ledger activation; earlier history is not reconstructed' FROM products p WHERE NOT EXISTS (SELECT 1 FROM stock_events e WHERE e.product_id=p.id);
+    CREATE TRIGGER IF NOT EXISTS stock_product_created AFTER INSERT ON products BEGIN INSERT INTO stock_events(product_id,delta,balance,kind,reason) VALUES(NEW.id,NEW.stock,NEW.stock,'opening','Product created'); END;
+    CREATE TRIGGER IF NOT EXISTS stock_product_changed AFTER UPDATE OF stock ON products WHEN NEW.stock!=OLD.stock BEGIN INSERT INTO stock_events(product_id,delta,balance,kind) VALUES(NEW.id,NEW.stock-OLD.stock,NEW.stock,'catalogue'); END;
+    CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY,name TEXT NOT NULL,phone TEXT,email TEXT,notes TEXT);
+    CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY,supplier_id INTEGER NOT NULL REFERENCES suppliers(id),created_by INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'draft',notes TEXT,total_cents INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY,purchase_id INTEGER NOT NULL REFERENCES purchases(id),product_id INTEGER NOT NULL REFERENCES products(id),qty INTEGER NOT NULL,received_qty INTEGER NOT NULL DEFAULT 0,unit_cost_cents INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS purchase_receipts(id INTEGER PRIMARY KEY,purchase_id INTEGER NOT NULL REFERENCES purchases(id),actor_id INTEGER NOT NULL,note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS purchase_receipt_items(id INTEGER PRIMARY KEY,receipt_id INTEGER NOT NULL REFERENCES purchase_receipts(id),purchase_item_id INTEGER NOT NULL REFERENCES purchase_items(id),qty INTEGER NOT NULL);
+  `);
   const context = new AsyncLocalStorage();
   let tail = Promise.resolve();
   /** Execute parameterized SQL using the transaction belonging to this request. */
