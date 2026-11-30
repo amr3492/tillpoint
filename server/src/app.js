@@ -14,6 +14,7 @@ const { rateLimit } = require('express-rate-limit');
 const { extendApi } = require('./extensions');
 const { soldVsStock } = require('./reports');
 const { registerExcelRoutes } = require('./excel');
+const { registerPurchasing } = require('./purchasing');
 const { invoiceDiscount } = require('./discounts');
 const { PaymentAdapter } = require('./payments');
 const bad = (res, msg, code = 400) => res.status(code).json({
@@ -177,6 +178,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       (m==='DELETE' && /^\/held\/\d+$/.test(p));
     return allowed ? next() : bad(res,'Administrator panel only',403);
   });
+  registerPurchasing(app,db,{wrap,bad,requireRole});
   /* ---------- settings & catalogue ---------- */
   app.get('/api/settings', wrap(async (req, res) => res.json(Object.fromEntries((await db.prepare('SELECT key,value FROM settings').all()).map(r => [r.key, r.value])))));
   app.put('/api/settings', requireRole('admin'), wrap(async (req, res) => {
@@ -280,6 +282,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
     if (Number.isNaN(delta) || delta === 0) return bad(res, 'delta must be a non-zero whole number');
     if (p.stock + delta < 0) return bad(res, 'Stock cannot go below zero');
     await db.prepare('UPDATE products SET stock=stock+? WHERE id=?').run(delta, p.id);
+    await db.prepare("UPDATE stock_events SET kind='adjustment',actor_id=?,reason=? WHERE id=(SELECT MAX(id) FROM stock_events WHERE product_id=?)").run(req.user.id,String(req.body.reason || 'Manual adjustment').slice(0,300),p.id);
     res.json({
       stock: p.stock + delta
     });
@@ -525,6 +528,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       for (const l of lines) {
         await db.prepare('INSERT INTO sale_items (sale_id,product_id,name,qty,unit_price_cents) VALUES (?,?,?,?,?)').run(id, l.p.id, l.p.name, l.qty, l.p.price_cents);
         await db.prepare('UPDATE products SET stock=stock-? WHERE id=?').run(l.qty, l.p.id);
+        await db.prepare("UPDATE stock_events SET kind='sale',actor_id=?,reference=? WHERE id=(SELECT MAX(id) FROM stock_events WHERE product_id=?)").run(req.user.id,`sale:${id}`,l.p.id);
       }
       if (phone && b.customer_id) await db.prepare('UPDATE customers SET phone=COALESCE(NULLIF(phone, \'\'), ?) WHERE id=?').run(phone, b.customer_id);
       let cashLeft = change; // store the cash actually kept: reduce cash payments by the change given back
@@ -594,6 +598,7 @@ ${maskPhone(sale.phone) ? `<p style="color:#666;font-size:.85rem;margin:.5rem 0 
       refund += Math.round(share*(row.returned_qty+qty)/row.qty)-Math.round(share*row.returned_qty/row.qty);
       await db.prepare('UPDATE sale_items SET returned_qty=returned_qty+? WHERE id=?').run(qty,row.id);
       await db.prepare('UPDATE products SET stock=stock+? WHERE id=?').run(qty,row.product_id);
+      await db.prepare("UPDATE stock_events SET kind='return',actor_id=?,reference=?,reason=? WHERE id=(SELECT MAX(id) FROM stock_events WHERE product_id=?)").run(req.user.id,`sale:${s.id}`,String(req.body.reason||'Return').slice(0,300),row.product_id);
     }
     const prior=await db.prepare('SELECT COALESCE(SUM(refund_cents),0) total, COALESCE(SUM(cash_refund_cents),0) cash FROM returns WHERE sale_id=?').get(s.id);
     const originalCash=(await db.prepare("SELECT COALESCE(SUM(amount_cents),0) v FROM payments WHERE sale_id=? AND method='cash'").get(s.id)).v;
