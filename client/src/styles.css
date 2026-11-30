@@ -15,3 +15,5 @@
 /* Keep secondary copy readable rather than using pale decorative text. */
 .page-heading p,.card-heading p,.empty p,.hint,.stat small,.stat>div>span,.stat>span,.tile-detail>div>span,.cart-placeholder span,.cart-placeholder strong,.cart-heading small,.field>span,.total-row{color:#75816d}.tile-detail>small,.cart-item-main small,.muted{color:#7e8975}
 .date-input{border:1px solid #dce5d7;border-radius:6px;background:white;color:#6b825a;padding:9px;font-size:11px}
+/* Long admin menus must scroll at shorter desktop heights, while keeping sign-out reachable. */
+.sidebar{overflow-y:auto}.sidebar>.brand,.sidebar>.store-switch,.sidebar>.nav-label,.sidebar>nav,.sidebar-bottom{flex-shrink:0}
