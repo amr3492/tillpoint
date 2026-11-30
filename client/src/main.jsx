@@ -56,7 +56,7 @@ const labels = {
   'Sign out': 'تسجيل الخروج',
   'Store workspace': 'مساحة عمل المتجر'
 };
-const navigation = [['Overview', '/', LayoutDashboard], ['Register', '/register', ScanLine], ['Products', '/products', Package], ['Inventory', '/inventory', Boxes], ['Customers', '/customers', Users], ['Sales', '/sales', ReceiptText], ['Held bills', '/held', PauseCircle], ['Shifts', '/shifts', Wallet], ['Closeout', '/closeout', ShieldCheck], ['Reports', '/reports', BarChart3], ['Team', '/team', ShieldCheck], ['Settings', '/settings', Settings]];
+const navigation = [['Overview', '/', LayoutDashboard], ['Register', '/register', ScanLine], ['Products', '/products', Package], ['Inventory', '/inventory', Boxes], ['Customers', '/customers', Users], ['Sales', '/sales', ReceiptText], ['Held bills', '/held', PauseCircle], ['Shifts', '/shifts', Wallet], ['Shift control', '/shift-control', ShieldCheck], ['Closeout', '/closeout', ShieldCheck], ['Reports', '/reports', BarChart3], ['Team', '/team', ShieldCheck], ['Settings', '/settings', Settings]];
 function Button({
   children,
   variant = '',
@@ -526,6 +526,88 @@ function Held() {
             }}><Trash2 size={16} /></Button></div><p className="hint">{tr("Resuming copies this bill. Remove it after completing the sale. Current prices and stock are checked at checkout.")}</p></Card>;
       })}</div> : <Card title={tr("Ready when they are")}><Empty icon={PauseCircle} title={tr("Nothing on hold")} detail={tr("Hold a basket from the register when a customer needs a moment.")} action={<Link to="/register" className="btn secondary">{tr("Back to register")}<ArrowRight size={16} /></Link>} /></Card>}</>;
 }
+/**
+ * Admin shift control: every shift with its start, end, duration and cash reconciliation, plus
+ * force-close, reopen and adjust actions. Each action asks for a reason, which the server stores
+ * in the shift audit trail. Cashiers never see this page and the server rejects them with 403.
+ */
+function ShiftControl() {
+  const { t, notify, money } = useApp();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [filters, setFilters] = useState({ from: '', to: '', user_id: '' });
+  const [dialog, setDialog] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState(null);
+  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value)).toString();
+  const load = async () => {
+    try { setError(null); setData(await api(`/admin/shifts?${query}`)); } catch (e) { setError(e.message); }
+  };
+  useEffect(() => { load(); }, [query]);
+  const run = async (path, body) => {
+    setBusy(true);
+    try { await api(path, 'POST', body); setDialog(null); notify('Shift updated'); await load(); }
+    catch (e) { notify(e.message, 'error'); }
+    finally { setBusy(false); }
+  };
+  const shiftMinutes = row => row.duration_minutes === null ? '—' : `${Math.floor(row.duration_minutes / 60)}h ${String(row.duration_minutes % 60).padStart(2, '0')}m`;
+  return <><Header title="Shift control" description="Who was on the counter, for how long, and how the drawer ended.">
+    <Button onClick={() => setDialog({ kind: 'open' })}><Wallet size={16} />Open shift for a team member</Button>
+  </Header><LoadError error={error} />
+    <Card title="Filters" subtitle="Narrow by day or team member"><div className="toolbar">
+      <Field label="From"><input type="date" value={filters.from} onChange={e => setFilters({ ...filters, from: e.target.value })} /></Field>
+      <Field label="To"><input type="date" value={filters.to} onChange={e => setFilters({ ...filters, to: e.target.value })} /></Field>
+      <Field label="Team member"><select value={filters.user_id} onChange={e => setFilters({ ...filters, user_id: e.target.value })}><option value="">Everyone</option>{data?.cashiers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      <Button variant="secondary" onClick={() => setFilters({ from: '', to: '', user_id: '' })}>Clear filters</Button>
+    </div></Card>
+    <Card title="Shifts" subtitle="Start, end, duration and cash reconciliation for every drawer">
+      {data?.shifts.length ? <div className="table-wrap"><table><thead><tr><th>Shift</th><th>Cashier</th><th>Started</th><th>Ended</th><th>Duration</th><th>Opening</th><th>Expected</th><th>Counted</th><th>Variance</th><th /></tr></thead><tbody>
+        {data.shifts.map(row => <tr key={row.id}>
+          <td><strong>#{row.id}</strong></td>
+          <td>{row.cashier}</td>
+          <td>{row.opened_at}</td>
+          <td>{row.closed_at || <Badge tone="amber">Open</Badge>}</td>
+          <td>{row.closed_at ? shiftMinutes(row) : 'In progress'}</td>
+          <td>{money(row.opening_cash_cents)}</td>
+          <td>{money(row.expected_cash_cents)}</td>
+          <td>{row.counted_cash_cents === null ? '—' : money(row.counted_cash_cents)}</td>
+          <td>{row.variance_cents === null ? '—' : <Badge tone={row.variance_cents === 0 ? '' : 'amber'}>{money(row.variance_cents)}</Badge>}</td>
+          <td><div className="row-actions">
+            {row.closed_at
+              ? <Button variant="secondary" onClick={() => setDialog({ kind: 'reopen', row })}>Reopen</Button>
+              : <Button variant="secondary" onClick={() => setDialog({ kind: 'force-close', row })}>Force close</Button>}
+            <Button variant="ghost" onClick={() => setDialog({ kind: 'adjust', row })}>Adjust</Button>
+            <Button variant="ghost" onClick={async () => setHistory({ shift: row.id, rows: await api(`/admin/shifts/${row.id}/events`) })}>History</Button>
+          </div></td>
+        </tr>)}
+      </tbody></table></div> : <Empty icon={Wallet} title="No shifts for this filter" detail="Change the dates or start a shift for a team member." />}
+    </Card>
+    {dialog?.kind === 'open' && <Modal title="Open shift for a team member" onClose={() => setDialog(null)}><Form busy={busy} submit="Open shift" onSubmit={async body => run('/admin/shifts/open', { user_id: Number(body.user_id), opening_cash_cents: Math.round(Number(body.opening_cash || 0) * 100) })}>
+      <Field label="Team member"><select name="user_id" required>{data?.cashiers.map(c => <option key={c.id} value={c.id}>{c.name} ({c.role})</option>)}</select></Field>
+      <Field label="Opening cash"><input name="opening_cash" type="number" min="0" step="0.01" defaultValue="0" /></Field>
+      <p className="hint">Opening a shift for someone else is written to the shift history with your name.</p>
+    </Form></Modal>}
+    {dialog?.kind === 'force-close' && <Modal title={`Force close shift #${dialog.row.id}`} onClose={() => setDialog(null)}><Form busy={busy} submit="Force close" onSubmit={async body => run(`/admin/shifts/${dialog.row.id}/force-close`, { counted_cash_cents: Math.round(Number(body.counted_cash || 0) * 100), reason: body.reason })}>
+      <Field label="Counted cash"><input name="counted_cash" type="number" min="0" step="0.01" defaultValue={(dialog.row.expected_cash_cents / 100).toFixed(2)} /></Field>
+      <Field label="Reason"><input name="reason" required placeholder="Cashier left without closing" /></Field>
+      <p className="hint">The shift ends now, the reason is saved with your name, and the cashier cannot change the time.</p>
+    </Form></Modal>}
+    {dialog?.kind === 'reopen' && <Modal title={`Reopen shift #${dialog.row.id}`} onClose={() => setDialog(null)}><Form busy={busy} submit="Reopen shift" onSubmit={async body => run(`/admin/shifts/${dialog.row.id}/reopen`, { reason: body.reason })}>
+      <Field label="Reason"><input name="reason" required placeholder="Closed too early" /></Field>
+      <p className="hint">Reopening clears the counted amount. The cashier must count and close it again.</p>
+    </Form></Modal>}
+    {dialog?.kind === 'adjust' && <Modal title={`Adjust shift #${dialog.row.id}`} onClose={() => setDialog(null)}><Form busy={busy} submit="Save adjustment" onSubmit={async body => run(`/admin/shifts/${dialog.row.id}/adjust`, { opening_cash_cents: body.opening_cash === '' ? undefined : Math.round(Number(body.opening_cash) * 100), counted_cash_cents: body.counted_cash === '' ? undefined : Math.round(Number(body.counted_cash) * 100), reason: body.reason })}>
+      <Field label="Opening cash"><input name="opening_cash" type="number" min="0" step="0.01" defaultValue={(dialog.row.opening_cash_cents / 100).toFixed(2)} /></Field>
+      <Field label="Counted cash"><input name="counted_cash" type="number" min="0" step="0.01" defaultValue={dialog.row.counted_cash_cents === null ? '' : (dialog.row.counted_cash_cents / 100).toFixed(2)} /></Field>
+      <Field label="Reason"><input name="reason" required placeholder="Miscounted the float" /></Field>
+      <p className="hint">Adjustments never change sale totals, only the drawer figures, and each one is logged.</p>
+    </Form></Modal>}
+    {history && <Modal title={`Shift #${history.shift} history`} onClose={() => setHistory(null)}>
+      {history.rows.length ? <div className="table-wrap"><table><thead><tr><th>When</th><th>Action</th><th>By</th><th>Reason</th></tr></thead><tbody>{history.rows.map(e => <tr key={e.id}><td>{e.created_at}</td><td>{e.action.replace('_', ' ')}</td><td>{e.actor}</td><td>{e.detail}</td></tr>)}</tbody></table></div> : <p className="hint">No administrative changes recorded for this shift.</p>}
+    </Modal>}
+  </>;
+}
+
 function Shifts() {
   const {
     money,
@@ -654,7 +736,7 @@ function Shell() {
     window.scrollTo(0, 0);
   }, [route.pathname]);
   const nav = navigation.filter(([name]) => user.role === 'admin' || ['Register', 'Held bills', 'Shifts'].includes(name));
-  return <div className="app-shell"><div className={`sidebar-overlay ${menu ? 'show' : ''}`} onClick={() => setMenu(false)} /><aside className={`sidebar ${menu ? 'open' : ''}`}><Link to="/" className="brand"><span className="brand-icon"><ScanLine /></span>tillpoint<span className="brand-dot">.</span></Link><div className="store-switch"><span><Store size={19} /></span><div><strong>{settings.store_name || 'Your store'}</strong><small>{t('Store workspace')}</small></div><ChevronDown size={15} /></div><span className="nav-label">{user.role==='admin'?'ADMIN PANEL':'CASHIER PANEL'}</span><nav>{nav.map(([name, to, Icon], i) => <React.Fragment key={to}>{name === 'Reports' && <span className="nav-label nav-break">{tr("MANAGE & GROW")}</span>}<NavLink end={to === '/'} to={to}><Icon size={19} /><span>{t(name)}</span>{name === 'Register' && <span className="nav-shortcut">{tr("POS")}</span>}</NavLink></React.Fragment>)}</nav><div className="sidebar-bottom"><div className="help-note"><span className="mini-icon"><Sparkles size={18} /></span><strong>{tr("A little less busywork.")}</strong><p>{tr("A little more business.")}</p></div><div className="profile"><span className="avatar">{user.name[0]}</span><div><strong>{user.name}</strong><small>{user.role === 'admin' ? 'Store administrator' : 'Cashier'}</small></div><button className="icon-btn" aria-label="Sign out" onClick={onLogout}><LogOut size={17} /></button></div></div></aside><div className="workspace"><header className="topbar"><div><button className="icon-btn mobile-menu" aria-label="Open navigation" onClick={() => setMenu(true)}><Menu size={21} /></button><span className="breadcrumb">{tr("Workspace")}<ChevronRight size={14} /> <strong>{t(navigation.find(n => n[1] === route.pathname)?.[0] || 'Overview')}</strong></span></div><div className="topbar-actions"><button className="connection" onClick={() => setOffline(true)}>{online ? <Wifi size={15} /> : <WifiOff size={15} />}<span>{online ? 'Online' : 'Offline'}</span><span className={`online-dot ${online ? '' : 'off'}`} /></button><span className="divider" /><button className="language" onClick={() => setLang(lang === 'en' ? 'ar' : 'en')}><Globe size={16} />{lang === 'en' ? 'العربية' : 'English'}</button><span className="avatar small">{user.name[0]}</span></div></header><main className="main-content"><Routes><Route path="/" element={user.role === 'admin' ? <Overview /> : <Register />} /><Route path="/register" element={<Register />} /><Route path="/products" element={user.role === 'admin' ? <Products /> : <NoAccess />} /><Route path="/inventory" element={user.role === 'admin' ? <Inventory /> : <NoAccess />} /><Route path="/customers" element={user.role === 'admin' ? <Customers /> : <NoAccess />} /><Route path="/sales" element={user.role === 'admin' ? <Sales /> : <NoAccess />} /><Route path="/held" element={<Held />} /><Route path="/shifts" element={<Shifts />} /><Route path="/closeout" element={user.role==='admin'?<Closeout/>:<NoAccess/>}/><Route path="/reports" element={user.role === 'admin' ? <Reports /> : <NoAccess />} /><Route path="/team" element={user.role === 'admin' ? <Team /> : <NoAccess />} /><Route path="/settings" element={user.role === 'admin' ? <SettingsPage /> : <NoAccess />} /><Route path="*" element={<Empty title={tr("Page not found")} action={<Link to="/">{tr("Return to overview")}</Link>} />} /></Routes><footer className="workspace-footer"><span>tillpoint<span>.</span>{tr("A clearer counter.")}</span><span>{tr("Made for the everyday.")}</span></footer></main></div>{offline && <OfflinePanel onClose={() => setOffline(false)} />}</div>;
+  return <div className="app-shell"><div className={`sidebar-overlay ${menu ? 'show' : ''}`} onClick={() => setMenu(false)} /><aside className={`sidebar ${menu ? 'open' : ''}`}><Link to="/" className="brand"><span className="brand-icon"><ScanLine /></span>tillpoint<span className="brand-dot">.</span></Link><div className="store-switch"><span><Store size={19} /></span><div><strong>{settings.store_name || 'Your store'}</strong><small>{t('Store workspace')}</small></div><ChevronDown size={15} /></div><span className="nav-label">{user.role==='admin'?'ADMIN PANEL':'CASHIER PANEL'}</span><nav>{nav.map(([name, to, Icon], i) => <React.Fragment key={to}>{name === 'Reports' && <span className="nav-label nav-break">{tr("MANAGE & GROW")}</span>}<NavLink end={to === '/'} to={to}><Icon size={19} /><span>{t(name)}</span>{name === 'Register' && <span className="nav-shortcut">{tr("POS")}</span>}</NavLink></React.Fragment>)}</nav><div className="sidebar-bottom"><div className="help-note"><span className="mini-icon"><Sparkles size={18} /></span><strong>{tr("A little less busywork.")}</strong><p>{tr("A little more business.")}</p></div><div className="profile"><span className="avatar">{user.name[0]}</span><div><strong>{user.name}</strong><small>{user.role === 'admin' ? 'Store administrator' : 'Cashier'}</small></div><button className="icon-btn" aria-label="Sign out" onClick={onLogout}><LogOut size={17} /></button></div></div></aside><div className="workspace"><header className="topbar"><div><button className="icon-btn mobile-menu" aria-label="Open navigation" onClick={() => setMenu(true)}><Menu size={21} /></button><span className="breadcrumb">{tr("Workspace")}<ChevronRight size={14} /> <strong>{t(navigation.find(n => n[1] === route.pathname)?.[0] || 'Overview')}</strong></span></div><div className="topbar-actions"><button className="connection" onClick={() => setOffline(true)}>{online ? <Wifi size={15} /> : <WifiOff size={15} />}<span>{online ? 'Online' : 'Offline'}</span><span className={`online-dot ${online ? '' : 'off'}`} /></button><span className="divider" /><button className="language" onClick={() => setLang(lang === 'en' ? 'ar' : 'en')}><Globe size={16} />{lang === 'en' ? 'العربية' : 'English'}</button><span className="avatar small">{user.name[0]}</span></div></header><main className="main-content"><Routes><Route path="/" element={user.role === 'admin' ? <Overview /> : <Register />} /><Route path="/register" element={<Register />} /><Route path="/products" element={user.role === 'admin' ? <Products /> : <NoAccess />} /><Route path="/inventory" element={user.role === 'admin' ? <Inventory /> : <NoAccess />} /><Route path="/customers" element={user.role === 'admin' ? <Customers /> : <NoAccess />} /><Route path="/sales" element={user.role === 'admin' ? <Sales /> : <NoAccess />} /><Route path="/held" element={<Held />} /><Route path="/shifts" element={<Shifts />} /><Route path="/shift-control" element={user.role==='admin'?<ShiftControl/>:<NoAccess/>}/><Route path="/closeout" element={user.role==='admin'?<Closeout/>:<NoAccess/>}/><Route path="/reports" element={user.role === 'admin' ? <Reports /> : <NoAccess />} /><Route path="/team" element={user.role === 'admin' ? <Team /> : <NoAccess />} /><Route path="/settings" element={user.role === 'admin' ? <SettingsPage /> : <NoAccess />} /><Route path="*" element={<Empty title={tr("Page not found")} action={<Link to="/">{tr("Return to overview")}</Link>} />} /></Routes><footer className="workspace-footer"><span>tillpoint<span>.</span>{tr("A clearer counter.")}</span><span>{tr("Made for the everyday.")}</span></footer></main></div>{offline && <OfflinePanel onClose={() => setOffline(false)} />}</div>;
 }
 function NoAccess() {
   return <Empty icon={ShieldCheck} title={tr("Administrator access required")} detail={tr("Your account does not have permission to open this page.")} />;
