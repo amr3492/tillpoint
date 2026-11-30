@@ -164,7 +164,7 @@ function createApp(db, {
   const readProduct = (b, old = {}) => {
     const p = {
       sku: b.sku ?? old.sku,
-      barcode: b.barcode ?? old.barcode ?? null,
+      barcode: (b.barcode ?? old.barcode) || null,
       name: b.name ?? old.name,
       name_ar: b.name_ar ?? old.name_ar ?? '',
       category_id: b.category_id ?? old.category_id ?? null,
@@ -234,7 +234,7 @@ function createApp(db, {
     } = req.body || {};
     if (typeof name !== 'string' || !name.trim()) return bad(res, 'Name required');
     try {
-      const r = await db.prepare('INSERT INTO customers (name,phone,email) VALUES (?,?,?)').run(name.trim(), phone, email);
+      const r = await db.prepare('INSERT INTO customers (name,phone,email) VALUES (?,?,?)').run(name.trim(), phone || null, email || null);
       res.status(201).json({
         id: Number(r.lastInsertRowid)
       });
