@@ -137,3 +137,27 @@ async function shiftLedger(db, { from: fromInput, to: toInput, userId } = {}) {
 }
 
 module.exports = { soldVsStock, dailySales, closeout, shiftLedger, dayParam, today };
+
+
+/** Cairo trading day with DST-aware UTC bounds; timestamps in storage remain UTC. */
+function cairoToday() { return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()); }
+function cairoMidnight(day) {
+ const target=Date.parse(day+'T00:00:00Z'); let utc=target;
+ const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+ for(let i=0;i<4;i++) { const parts=Object.fromEntries(format.formatToParts(new Date(utc)).map(p=>[p.type,p.value])); const wall=Date.parse(`${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}Z`); const next=target-(wall-utc); if(next===utc) break; utc=next; }
+ return new Date(utc).toISOString().slice(0,19).replace('T',' ');
+}
+async function dailyProducts(db, dayInput) {
+ const day=dayParam(dayInput)||cairoToday();
+ const next=new Date(Date.parse(day+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+ const from=cairoMidnight(day),to=cairoMidnight(next);
+ const products=await db.prepare(`SELECT si.product_id,p.sku,si.name,p.name_ar,si.unit_price_cents,p.stock,
+ SUM(si.qty) sold,SUM(si.returned_qty) returned,SUM(si.qty-si.returned_qty) net_units,
+ SUM((si.qty-si.returned_qty)*si.unit_price_cents) line_value_cents
+ FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN products p ON p.id=si.product_id
+ WHERE s.status='completed' AND s.created_at>=? AND s.created_at<?
+ GROUP BY si.product_id,si.name,si.unit_price_cents ORDER BY si.name,si.unit_price_cents`).all(from,to);
+ return {day,timezone:'Africa/Cairo',from_utc:from,to_utc:to,products};
+}
+module.exports.dailyProducts=dailyProducts;
+module.exports.cairoMidnight=cairoMidnight;
